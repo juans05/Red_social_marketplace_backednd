@@ -138,9 +138,11 @@ export class AuthService {
 
   // ---------- MFA (TOTP) ----------
 
-  async mfaSetup(userId: string) {
+  // Pide la contraseña: un token robado no basta para atar la cuenta a la app autenticadora de otro.
+  async mfaSetup(userId: string, password: string) {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.mfaEnabledAt) throw new ConflictException('MFA ya está activo');
+    if (!(await bcrypt.compare(password, user.passwordHash))) throw new BadRequestException('Contraseña incorrecta');
     const secret = newTotpSecret();
     await this.prisma.user.update({ where: { id: userId }, data: { mfaSecret: seal(secret, this.mfaKey()) } });
     const b32 = base32(secret);
@@ -154,6 +156,9 @@ export class AuthService {
     if (!user.mfaSecret || !verifyTotp(this.mfaSecretOf(user), code)) throw new BadRequestException('Código MFA incorrecto');
     await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabledAt: new Date() } });
     await this.revokeAllTokens(userId); // las sesiones previas no tenían MFA
+    const text = 'Se activó la verificación en dos pasos en tu cuenta de LIVEZA. Si no fuiste tú, recupera tu contraseña y escríbenos.';
+    this.mail.send(user.email, 'Activaste la verificación en dos pasos', `<p>${text}</p>`, text)
+      .catch((e) => this.log.error(`No se avisó la activación de MFA a ${userId}: ${e.message}`));
     return this.issueTokens(userId, true);
   }
 

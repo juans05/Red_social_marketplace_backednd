@@ -26,6 +26,7 @@ function fakePrisma() {
     },
     findUniqueOrThrow: async ({ where }: any) => rows.find((r) => matches(r, where)),
     findFirst: async ({ where }: any) => rows.filter((r) => matches(r, where)).at(-1) ?? null,
+    count: async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
     create: async ({ data }: any) => {
       // Igual que el @unique de Postgres: un duplicado es P2002.
       if (unique && rows.some((r) => r[unique] === data[unique])) throw new Error(`P2002 ${unique}`);
@@ -128,6 +129,11 @@ describe('AuthService', () => {
     expect(mail.sendCode).toHaveBeenCalledTimes(1);
     expect(codes.issue).toHaveBeenCalledWith('u1', CodePurpose.PASSWORD_RESET);
   });
+
+  it('MFA setup asks for the current password', async () => {
+    await expect(auth.mfaSetup('u1', 'otra-clave')).rejects.toThrow(BadRequestException);
+    expect((await auth.mfaSetup('u1', PASS)).secret).toBeTruthy();
+  });
 });
 
 describe('CodesService', () => {
@@ -149,6 +155,20 @@ describe('CodesService', () => {
     const first = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
     await codes.issue('u1', CodePurpose.PASSWORD_RESET);
     expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, first)).toBe(false);
+  });
+
+  it('caps issuing at 5 codes per hour so re-issuing cannot refill the attempt budget', async () => {
+    const codes = new CodesService(fakePrisma() as any);
+    for (let i = 0; i < 5; i++) await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    await expect(codes.issue('u1', CodePurpose.PASSWORD_RESET)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('never accepts more than 5 attempts even when they arrive at once', async () => {
+    const codes = new CodesService(fakePrisma() as any);
+    const good = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    const wrong = good === '000000' ? '000001' : '000000';
+    await Promise.all(Array.from({ length: 8 }, () => codes.consume('u1', CodePurpose.EMAIL_VERIFY, wrong)));
+    expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(false);
   });
 });
 

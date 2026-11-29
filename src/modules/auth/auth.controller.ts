@@ -5,7 +5,7 @@ import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { CodeDto, ForgotPasswordDto, ResetPasswordDto } from './dto/codes.dto';
+import { CodeDto, ForgotPasswordDto, PasswordDto, ResetPasswordDto } from './dto/codes.dto';
 import { Auth } from './decorators/auth.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { AuthUser } from './strategies/jwt.strategy';
@@ -96,8 +96,8 @@ export class AuthController {
   @Throttle(STRICT)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Generar secreto TOTP (escanear otpauthUrl en la app autenticadora)' })
-  mfaSetup(@CurrentUser('id') userId: string) {
-    return this.authService.mfaSetup(userId);
+  mfaSetup(@CurrentUser('id') userId: string, @Body() dto: PasswordDto) {
+    return this.authService.mfaSetup(userId, dto.password);
   }
 
   @Post('mfa/enable')
