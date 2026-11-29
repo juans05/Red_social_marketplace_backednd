@@ -26,6 +26,7 @@ function fakePrisma() {
     },
     findUniqueOrThrow: async ({ where }: any) => rows.find((r) => matches(r, where)),
     findFirst: async ({ where }: any) => rows.filter((r) => matches(r, where)).at(-1) ?? null,
+    count: async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
     aggregate: async ({ where }: any) => ({ _sum: { attempts: rows.filter((r) => matches(r, where)).reduce((n, r) => n + r.attempts, 0) } }),
     create: async ({ data }: any) => {
       // Igual que el @unique de Postgres: un duplicado es P2002.
@@ -137,14 +138,19 @@ describe('AuthService', () => {
 });
 
 describe('CodesService', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] }));
+  afterEach(() => jest.useRealTimers());
+  // Cada emisión un minuto después de la anterior, para no chocar con la pausa entre correos.
+  const later = <T>(issue: () => Promise<T>) => (jest.setSystemTime(Date.now() + 61_000), issue());
+
   it('consumes a code once and locks it after 5 wrong attempts', async () => {
     const prisma = fakePrisma();
     const codes = new CodesService(prisma as any);
-    const good = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    const good = (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY)))!;
     expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(true);
     expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(false);
 
-    const next = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    const next = (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY)))!;
     const wrong = next === '000000' ? '000001' : '000000';
     for (let i = 0; i < 5; i++) expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, wrong)).toBe(false);
     expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, next)).toBe(false);
@@ -152,24 +158,35 @@ describe('CodesService', () => {
 
   it('invalidates the previous code when a new one is issued', async () => {
     const codes = new CodesService(fakePrisma() as any);
-    const first = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
-    await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    const first = (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET)))!;
+    await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET));
     expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, first)).toBe(false);
   });
 
-  it('re-issuing codes never lifts the 20 attempts per hour budget, and issuing is never blocked', async () => {
+  it('re-issuing codes never lifts the 20 attempts per hour budget', async () => {
     const codes = new CodesService(fakePrisma() as any);
     for (let i = 0; i < 4; i++) {
-      const c = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+      const c = (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET)))!;
       for (let j = 0; j < 5; j++) await codes.consume('u1', CodePurpose.PASSWORD_RESET, c === '000000' ? '000001' : '000000');
     }
-    const fresh = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    const fresh = (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET)))!;
     expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, fresh)).toBe(false);
+  });
+
+  it('throttles e-mails without ever leaving the owner without a usable code', async () => {
+    const codes = new CodesService(fakePrisma() as any);
+    expect(await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET))).toBeTruthy();
+    expect(await codes.issue('u1', CodePurpose.PASSWORD_RESET)).toBeNull(); // pausa de 60 s
+    let sent = 1;
+    for (let i = 0; i < 12; i++) if (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET))) sent++;
+    expect(sent).toBe(10); // tope por hora mientras el último código siga sirviendo
+    jest.setSystemTime(Date.now() + 16 * 60_000); // el último venció: el dueño puede pedir otro
+    expect(await codes.issue('u1', CodePurpose.PASSWORD_RESET)).toBeTruthy();
   });
 
   it('never accepts more than 5 attempts even when they arrive at once', async () => {
     const codes = new CodesService(fakePrisma() as any);
-    const good = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    const good = (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY)))!;
     const wrong = good === '000000' ? '000001' : '000000';
     await Promise.all(Array.from({ length: 8 }, () => codes.consume('u1', CodePurpose.EMAIL_VERIFY, wrong)));
     expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(false);

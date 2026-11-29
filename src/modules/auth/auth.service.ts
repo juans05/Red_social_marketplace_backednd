@@ -91,8 +91,8 @@ export class AuthService {
   async resendVerification(userId: string) {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.emailVerifiedAt) throw new ConflictException('El correo ya está verificado');
-    await this.sendVerification(user.id, user.email);
-    return { message: 'Código enviado' };
+    const sent = await this.sendVerification(user.id, user.email);
+    return { message: sent ? 'Código enviado' : 'Ya te enviamos un código hace poco. Revisa tu correo' };
   }
 
   async verifyEmail(userId: string, code: string) {
@@ -107,7 +107,8 @@ export class AuthService {
 
   private async sendVerification(userId: string, email: string) {
     const code = await this.codes.issue(userId, CodePurpose.EMAIL_VERIFY);
-    await this.mail.sendCode(email, 'Verifica tu correo en LIVEZA', 'Usa este código para verificar tu correo.', code);
+    if (code) await this.mail.sendCode(email, 'Verifica tu correo en LIVEZA', 'Usa este código para verificar tu correo.', code);
+    return !!code;
   }
 
   // ---------- Recuperación de contraseña ----------
@@ -118,7 +119,7 @@ export class AuthService {
     if (user && !blocked(user.status)) {
       this.codes
         .issue(user.id, CodePurpose.PASSWORD_RESET)
-        .then((code) => this.mail.sendCode(email, 'Recupera tu contraseña de LIVEZA', 'Usa este código para crear una nueva contraseña.', code))
+        .then((code) => code ? this.mail.sendCode(email, 'Recupera tu contraseña de LIVEZA', 'Usa este código para crear una nueva contraseña.', code) : undefined)
         .catch((e) => this.log.error(`No se envió la recuperación a ${user.id}: ${e.message}`));
     }
     return { message: 'Si el correo está registrado, te enviamos un código' };

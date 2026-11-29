@@ -6,8 +6,11 @@ import { PrismaService } from '../../prisma/prisma.service';
 const TTL_MS = 15 * 60_000;
 const MAX_ATTEMPTS = 5;
 // Tope por cuenta sumando todos sus códigos: reemitir no regala intentos (20/hora sobre 10^6).
-// No se limita emitir: un extraño que pide códigos con tu correo no te bloquea la recuperación.
 const MAX_ATTEMPTS_PER_HOUR = 20;
+// Contra el bombardeo de correos: pausa entre envíos y tope por hora. Al llegar al tope solo se deja de
+// enviar mientras el último código siga sirviendo; como llega al correo del dueño, nadie lo bloquea.
+const COOLDOWN_MS = 60_000;
+const MAX_PER_HOUR = 10;
 // ponytail: sha256 sin pepper; un volcado de la BD permitiría fuerza bruta offline de 10^6 códigos,
 // pero cada código vive 15 min. Usar HMAC con un secreto de servidor si se alarga la vida útil.
 const hashOf = (userId: string, purpose: CodePurpose, code: string) =>
@@ -17,8 +20,16 @@ const hashOf = (userId: string, purpose: CodePurpose, code: string) =>
 export class CodesService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // Emitir un código invalida los anteriores del mismo propósito.
-  async issue(userId: string, purpose: CodePurpose): Promise<string> {
+  // Emitir un código invalida los anteriores del mismo propósito. null = no se emite (ya hay uno reciente).
+  async issue(userId: string, purpose: CodePurpose): Promise<string | null> {
+    const now = Date.now();
+    const last = await this.prisma.verificationCode.findFirst({ where: { userId, purpose }, orderBy: { createdAt: 'desc' } });
+    if (last && now - last.createdAt.getTime() < COOLDOWN_MS) return null;
+    const stillGood = last && !last.usedAt && last.expiresAt.getTime() > now && last.attempts < MAX_ATTEMPTS;
+    if (stillGood) {
+      const recent = await this.prisma.verificationCode.count({ where: { userId, purpose, createdAt: { gt: new Date(now - 3_600_000) } } });
+      if (recent >= MAX_PER_HOUR) return null;
+    }
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
     await this.prisma.$transaction([
       this.prisma.verificationCode.updateMany({ where: { userId, purpose, usedAt: null }, data: { usedAt: new Date() } }),
