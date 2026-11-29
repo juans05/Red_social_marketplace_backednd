@@ -26,7 +26,7 @@ function fakePrisma() {
     },
     findUniqueOrThrow: async ({ where }: any) => rows.find((r) => matches(r, where)),
     findFirst: async ({ where }: any) => rows.filter((r) => matches(r, where)).at(-1) ?? null,
-    count: async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
+    aggregate: async ({ where }: any) => ({ _sum: { attempts: rows.filter((r) => matches(r, where)).reduce((n, r) => n + r.attempts, 0) } }),
     create: async ({ data }: any) => {
       // Igual que el @unique de Postgres: un duplicado es P2002.
       if (unique && rows.some((r) => r[unique] === data[unique])) throw new Error(`P2002 ${unique}`);
@@ -157,10 +157,14 @@ describe('CodesService', () => {
     expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, first)).toBe(false);
   });
 
-  it('caps issuing at 5 codes per hour so re-issuing cannot refill the attempt budget', async () => {
+  it('re-issuing codes never lifts the 20 attempts per hour budget, and issuing is never blocked', async () => {
     const codes = new CodesService(fakePrisma() as any);
-    for (let i = 0; i < 5; i++) await codes.issue('u1', CodePurpose.PASSWORD_RESET);
-    await expect(codes.issue('u1', CodePurpose.PASSWORD_RESET)).rejects.toMatchObject({ status: 429 });
+    for (let i = 0; i < 4; i++) {
+      const c = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+      for (let j = 0; j < 5; j++) await codes.consume('u1', CodePurpose.PASSWORD_RESET, c === '000000' ? '000001' : '000000');
+    }
+    const fresh = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, fresh)).toBe(false);
   });
 
   it('never accepts more than 5 attempts even when they arrive at once', async () => {
