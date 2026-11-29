@@ -29,7 +29,7 @@ export class MailService {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? 'LIVEZA <onboarding@resend.dev>', to: [to], subject, html, text }),
+      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? this.config.get('RESEND_FROM_EMAIL') ?? 'LIVEZA <onboarding@resend.dev>', to: [to], subject, html, text }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Resend respondió ${res.status}: ${(await res.text()).slice(0, 300)}`);
