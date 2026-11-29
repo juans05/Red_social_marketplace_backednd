@@ -1,0 +1,185 @@
+import { BadRequestException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import * as bcrypt from 'bcrypt';
+import { createHash, randomUUID } from 'crypto';
+import { CodePurpose, Prisma, User, UserRole, UserStatus } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { MailService } from '../mail/mail.service';
+import { CodesService } from './codes.service';
+import { base32, newTotpSecret, seal, unseal, verifyTotp } from './totp';
+import { RegisterDto } from './dto/register.dto';
+import { LoginDto } from './dto/login.dto';
+import { RefreshTokenDto } from './dto/refresh-token.dto';
+import { ResetPasswordDto } from './dto/codes.dto';
+
+const hash = (t: string) => createHash('sha256').update(t).digest('hex');
+const blocked = (s: UserStatus) => s === UserStatus.BANNED || s === UserStatus.SUSPENDED;
+// Se compara contra esto cuando el email no existe: el tiempo de respuesta no revela si la cuenta existe.
+const DUMMY_HASH = bcrypt.hashSync('timing-equalizer', 12);
+const INVALID_CODE = 'Código inválido o expirado';
+
+export const PUBLIC_USER = {
+  id: true, email: true, username: true, displayName: true, roles: true, avatarUrl: true,
+  emailVerifiedAt: true, mfaEnabledAt: true, createdAt: true,
+} satisfies Prisma.UserSelect;
+const publicUser = (u: User) => Object.fromEntries(Object.keys(PUBLIC_USER).map((k) => [k, u[k as keyof User]]));
+
+@Injectable()
+export class AuthService {
+  private readonly log = new Logger(AuthService.name);
+  constructor(
+    private prisma: PrismaService,
+    private jwtService: JwtService,
+    private config: ConfigService,
+    private codes: CodesService,
+    private mail: MailService,
+  ) {}
+
+  async register(dto: RegisterDto) {
+    const username = dto.username ?? dto.email.split('@')[0];
+    const existing = await this.prisma.user.findFirst({ where: { OR: [{ email: dto.email }, { username }] } });
+    if (existing) throw new ConflictException('Email or username already exists');
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    const user = await this.prisma.user.create({
+      data: { email: dto.email, username, displayName: dto.fullName, passwordHash, roles: [UserRole.VIEWER], termsAcceptedAt: new Date() },
+      select: PUBLIC_USER,
+    });
+    // Si el correo falla, la cuenta igual se crea y el usuario puede pedir reenvío.
+    this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
+    return { user, ...(await this.issueTokens(user.id, false)) };
+  }
+
+  async login(dto: LoginDto) {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const ok = await bcrypt.compare(dto.password, user?.passwordHash ?? DUMMY_HASH);
+    // El estado y el MFA solo se revelan con la contraseña correcta.
+    if (!user || !ok) throw new UnauthorizedException('Invalid credentials');
+    if (blocked(user.status)) {
+      throw new UnauthorizedException(user.status === UserStatus.SUSPENDED
+        ? { code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por infringir las normas de LIVEZA' }
+        : 'Account is banned');
+    }
+    if (user.mfaEnabledAt) {
+      if (!dto.twoFactorCode) throw new UnauthorizedException({ code: 'MFA_REQUIRED', message: 'Ingresa el código de tu app autenticadora' });
+      if (!verifyTotp(this.mfaSecretOf(user), dto.twoFactorCode)) throw new UnauthorizedException({ code: 'MFA_INVALID', message: 'Código MFA incorrecto' });
+    }
+    await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+    return { user: publicUser(user), ...(await this.issueTokens(user.id, !!user.mfaEnabledAt)) };
+  }
+
+  async refresh(dto: RefreshTokenDto) {
+    const s = await this.prisma.userSession.findUnique({ where: { tokenHash: hash(dto.refreshToken) }, include: { user: true } });
+    if (!s || s.revokedAt || s.expiresAt < new Date()) throw new UnauthorizedException('Invalid or expired refresh token');
+    if (blocked(s.user.status)) throw new UnauthorizedException('Account is banned');
+    // Revocación condicional: de dos refresh simultáneos con el mismo token, solo uno gana.
+    const { count } = await this.prisma.userSession.updateMany({ where: { id: s.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    if (count === 0) throw new UnauthorizedException('Invalid or expired refresh token');
+    return this.issueTokens(s.user.id, s.mfa);
+  }
+
+  async logout(userId: string, refreshToken: string) {
+    await this.prisma.userSession.updateMany({ where: { userId, tokenHash: hash(refreshToken) }, data: { revokedAt: new Date() } });
+  }
+
+  async revokeAllTokens(userId: string) {
+    await this.prisma.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+  }
+
+  // ---------- Verificación de correo ----------
+
+  async resendVerification(userId: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (user.emailVerifiedAt) throw new ConflictException('El correo ya está verificado');
+    await this.sendVerification(user.id, user.email);
+    return { message: 'Código enviado' };
+  }
+
+  async verifyEmail(userId: string, code: string) {
+    if (!(await this.codes.consume(userId, CodePurpose.EMAIL_VERIFY, code))) throw new BadRequestException(INVALID_CODE);
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { emailVerifiedAt: new Date(), ...(user.status === UserStatus.PENDING_VERIFICATION && { status: UserStatus.ACTIVE }) },
+      select: PUBLIC_USER,
+    });
+  }
+
+  private async sendVerification(userId: string, email: string) {
+    const code = await this.codes.issue(userId, CodePurpose.EMAIL_VERIFY);
+    await this.mail.sendCode(email, 'Verifica tu correo en LIVEZA', 'Usa este código para verificar tu correo.', code);
+  }
+
+  // ---------- Recuperación de contraseña ----------
+
+  // Siempre responde lo mismo: no revela si el correo existe (RF-001).
+  async forgotPassword(email: string) {
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (user && !blocked(user.status)) {
+      this.codes
+        .issue(user.id, CodePurpose.PASSWORD_RESET)
+        .then((code) => this.mail.sendCode(email, 'Recupera tu contraseña de LIVEZA', 'Usa este código para crear una nueva contraseña.', code))
+        .catch((e) => this.log.error(`No se envió la recuperación a ${user.id}: ${e.message}`));
+    }
+    return { message: 'Si el correo está registrado, te enviamos un código' };
+  }
+
+  async resetPassword(dto: ResetPasswordDto) {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    if (!user || blocked(user.status) || !(await this.codes.consume(user.id, CodePurpose.PASSWORD_RESET, dto.code))) {
+      throw new BadRequestException(INVALID_CODE);
+    }
+    const passwordHash = await bcrypt.hash(dto.password, 12);
+    // Recibir el código prueba control del correo, así que también lo da por verificado.
+    await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, emailVerifiedAt: user.emailVerifiedAt ?? new Date() } });
+    await this.revokeAllTokens(user.id); // cierra todas las sesiones abiertas con la contraseña anterior
+    return { message: 'Contraseña actualizada. Inicia sesión de nuevo.' };
+  }
+
+  // ---------- MFA (TOTP) ----------
+
+  async mfaSetup(userId: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (user.mfaEnabledAt) throw new ConflictException('MFA ya está activo');
+    const secret = newTotpSecret();
+    await this.prisma.user.update({ where: { id: userId }, data: { mfaSecret: seal(secret, this.mfaKey()) } });
+    const b32 = base32(secret);
+    const label = encodeURIComponent(`LIVEZA:${user.email}`);
+    return { secret: b32, otpauthUrl: `otpauth://totp/${label}?secret=${b32}&issuer=LIVEZA&digits=6&period=30` };
+  }
+
+  async mfaEnable(userId: string, code: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (user.mfaEnabledAt) throw new ConflictException('MFA ya está activo');
+    if (!user.mfaSecret || !verifyTotp(this.mfaSecretOf(user), code)) throw new BadRequestException('Código MFA incorrecto');
+    await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabledAt: new Date() } });
+    await this.revokeAllTokens(userId); // las sesiones previas no tenían MFA
+    return this.issueTokens(userId, true);
+  }
+
+  private mfaKey(): string {
+    const k = this.config.get<string>('MFA_ENCRYPTION_KEY');
+    if (!k) throw new Error('MFA_ENCRYPTION_KEY no está configurada');
+    return k;
+  }
+
+  private mfaSecretOf(user: User) {
+    return unseal(user.mfaSecret!, this.mfaKey());
+  }
+
+  // ---------- Tokens ----------
+
+  private async issueTokens(userId: string, mfa: boolean) {
+    const payload = { sub: userId, mfa };
+    const accessToken = this.jwtService.sign(payload, { secret: this.config.get('JWT_ACCESS_SECRET'), expiresIn: this.config.get('JWT_ACCESS_EXPIRY') || '15m' });
+    // jwtid hace único cada token aunque se emitan dos para el mismo usuario en el mismo segundo.
+    const refreshToken = this.jwtService.sign(payload, {
+      secret: this.config.get('JWT_REFRESH_SECRET'),
+      expiresIn: this.config.get('JWT_REFRESH_EXPIRY') || '7d',
+      jwtid: randomUUID(),
+    });
+    const { exp } = this.jwtService.decode(refreshToken) as { exp: number };
+    await this.prisma.userSession.create({ data: { userId, tokenHash: hash(refreshToken), mfa, expiresAt: new Date(exp * 1000) } });
+    return { accessToken, refreshToken };
+  }
+}

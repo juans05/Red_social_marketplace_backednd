@@ -1,0 +1,182 @@
+import { Body, Controller, Delete, Get, HttpCode, Ip, Logger, Module, Param, Post, Query } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import {
+  ConnectedSocket, MessageBody, OnGatewayDisconnect, OnGatewayInit, SubscribeMessage, WebSocketGateway,
+} from '@nestjs/websockets';
+import { UserRole, UserStatus } from '@prisma/client';
+import { Namespace, Socket } from 'socket.io';
+import { PrismaService } from '../../prisma/prisma.service';
+import { AuthModule } from '../auth/auth.module';
+import { Auth } from '../auth/decorators/auth.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
+import { AuthUser } from '../auth/strategies/jwt.strategy';
+import { CommerceModule } from '../commerce/commerce.module';
+import { AnswerDto, CreateLiveDto, GameDto, GrantCreditsDto, LiveQuery, OfferDto, ProductRefDto } from './dto';
+import { LiveService } from './live.service';
+
+@ApiTags('LIVE')
+@Controller()
+class LiveController {
+  constructor(private readonly live: LiveService) {}
+
+  @Get('lives') @OptionalAuth()
+  @ApiOperation({ summary: 'LIVEs al aire ahora' })
+  list(@CurrentUser('id') viewerId: string | undefined, @Query() q: LiveQuery) {
+    return this.live.list(viewerId ?? null, q.mode);
+  }
+
+  @Post('lives') @Auth()
+  @ApiOperation({ summary: 'Preparar un LIVE (social o de venta)' })
+  create(@CurrentUser() user: AuthUser, @Body() dto: CreateLiveDto) {
+    return this.live.create(user, dto);
+  }
+
+  @Get('lives/:id') @OptionalAuth()
+  detail(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string) {
+    return this.live.detail(viewerId ?? null, id);
+  }
+
+  @Post('lives/:id/token') @OptionalAuth() @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Token de LiveKit para ver (o transmitir si eres quien lo creó)' })
+  token(@CurrentUser() user: AuthUser | undefined, @Param('id') id: string) {
+    return this.live.token(user ?? null, id);
+  }
+
+  @Post('lives/:id/start') @Auth() @HttpCode(200)
+  start(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.start(userId, id);
+  }
+
+  @Post('lives/:id/end') @Auth() @HttpCode(200)
+  end(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.end(userId, id);
+  }
+
+  @Get('lives/:id/chat')
+  chat(@Param('id') id: string) {
+    return this.live.chat(id);
+  }
+
+  @Delete('lives/:id/chat/:messageId') @Auth()
+  removeChat(@CurrentUser('id') userId: string, @Param('id') id: string, @Param('messageId') messageId: string) {
+    return this.live.removeChat(userId, id, messageId);
+  }
+
+  @Get('lives/:id/catalog')
+  @ApiOperation({ summary: 'Catálogo de la tienda en este LIVE: en pantalla, oferta, próximo o ya mostrado' })
+  catalog(@Param('id') id: string) {
+    return this.live.catalog(id);
+  }
+
+  @Get('lives/:id/stats') @Auth()
+  @ApiOperation({ summary: 'Para quien transmite: espectadores, separados y pedidos (cifras, sin nombres)' })
+  stats(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.stats(userId, id);
+  }
+
+  @Post('lives/:id/pin') @Auth() @HttpCode(200)
+  pin(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: ProductRefDto) {
+    return this.live.pin(userId, id, dto.productId);
+  }
+
+  @Post('lives/:id/offers') @Auth()
+  offer(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: OfferDto) {
+    return this.live.offer(userId, id, dto);
+  }
+
+  @Delete('lives/:id/offers') @Auth()
+  endOffer(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.endOffer(userId, id);
+  }
+
+  @Post('lives/:id/games') @Auth()
+  @ApiOperation({ summary: 'Lanzar una trivia de 12 s; quienes aciertan ganan un cupón de la tienda' })
+  game(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: GameDto) {
+    return this.live.startGame(userId, id, dto);
+  }
+
+  @Post('games/:id/answer') @Auth() @HttpCode(200)
+  answer(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: AnswerDto) {
+    return this.live.answer(userId, id, dto.choice);
+  }
+
+  @Post('lives/:id/hold') @Auth()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Separar desde el LIVE (aplica la oferta vigente)' })
+  hold(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: ProductRefDto) {
+    return this.live.hold(userId, id, dto);
+  }
+
+  @Get('credits/me') @Auth()
+  async credits(@CurrentUser('id') userId: string) {
+    return { balanceSeconds: await this.live.creditBalance(userId) };
+  }
+
+  @Post('admin/credits') @Auth(UserRole.ADMIN)
+  @ApiOperation({ summary: 'Ajuste manual de minutos de LIVE (auditado), mientras no exista la compra de paquetes' })
+  grant(@CurrentUser('id') actorId: string, @Body() dto: GrantCreditsDto, @Ip() ip: string) {
+    return this.live.grantCredits(actorId, dto.userId, dto.seconds, dto.note, ip);
+  }
+}
+
+// Sala en tiempo real por LIVE: chat, producto en pantalla, ofertas, trivia y espectadores.
+// Se puede mirar sin sesión; para escribir hace falta el token de acceso.
+// ponytail: las salas viven en memoria de cada instancia. Con más de una réplica, añadir @socket.io/redis-adapter (ioredis ya está).
+@WebSocketGateway({ namespace: '/live', cors: { origin: process.env.CORS_ORIGIN?.split(',') || true } })
+class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
+  private readonly log = new Logger(LiveGateway.name);
+  constructor(private readonly live: LiveService, private readonly jwt: JwtService, private readonly prisma: PrismaService) {}
+
+  afterInit(server: Namespace) {
+    this.live.server = server;
+  }
+
+  private async user(socket: Socket) {
+    if (socket.data.user !== undefined) return socket.data.user as { id: string } | null;
+    const token = socket.handshake.auth?.token as string | undefined;
+    let user: { id: string } | null = null;
+    try {
+      const payload = token ? await this.jwt.verifyAsync<{ sub: string }>(token) : null;
+      user = payload && (await this.prisma.user.findFirst({ where: { id: payload.sub, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } }, select: { id: true } }));
+    } catch {
+      user = null;
+    }
+    return (socket.data.user = user);
+  }
+
+  @SubscribeMessage('join')
+  async join(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string }) {
+    const id = typeof body?.liveId === 'string' ? body.liveId.slice(0, 40) : '';
+    if (!id) return { ok: false };
+    for (const room of socket.rooms) if (room !== socket.id) socket.leave(room);
+    await socket.join(id);
+    socket.data.rooms = [id];
+    await this.live.updatePeak(id).catch((e) => this.log.warn(e));
+    return { ok: true };
+  }
+
+  @SubscribeMessage('chat')
+  async chat(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; body?: string }) {
+    const user = await this.user(socket);
+    if (!user) return { ok: false, error: 'Inicia sesión para comentar' };
+    if (typeof body?.liveId !== 'string' || typeof body.body !== 'string') return { ok: false };
+    const m = await this.live.sendChat(user, body.liveId, body.body);
+    return { ok: !!m };
+  }
+
+  handleDisconnect(socket: Socket) {
+    // Al desconectarse ya salió de sus salas: se avisa el nuevo conteo a las que tenía.
+    for (const room of (socket.data.rooms as string[] | undefined) ?? []) void this.live.updatePeak(room);
+  }
+}
+
+@Module({
+  imports: [AuthModule, CommerceModule],
+  controllers: [LiveController],
+  providers: [LiveService, LiveGateway],
+})
+export class LiveModule {}

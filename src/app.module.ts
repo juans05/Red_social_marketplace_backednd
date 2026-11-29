@@ -1,0 +1,42 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { PrismaModule } from './prisma/prisma.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { UsersModule } from './modules/users/users.module';
+import { MediaModule } from './modules/media/media.module';
+import { VideosModule } from './modules/videos/videos.module';
+import { ModerationModule } from './modules/moderation/moderation.module';
+import { CommerceModule } from './modules/commerce/commerce.module';
+import { LiveModule } from './modules/live/live.module';
+import { CommunitiesModule } from './modules/communities/communities.module';
+import { HealthController } from './health.controller';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      envFilePath: ['.env.local', '.env'],
+    }),
+    // ponytail: in-memory counters, per instance. Move to Redis storage when the API scales past one replica.
+    ThrottlerModule.forRoot([
+      {
+        ttl: 60000,
+        limit: 100,
+      },
+    ]),
+    PrismaModule,
+    AuthModule,
+    UsersModule,
+    MediaModule,
+    VideosModule,
+    ModerationModule,
+    CommerceModule,
+    LiveModule,
+    CommunitiesModule,
+  ],
+  controllers: [HealthController],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+})
+export class AppModule {}

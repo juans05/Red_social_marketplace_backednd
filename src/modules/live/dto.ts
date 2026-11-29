@@ -1,0 +1,44 @@
+import { ApiProperty } from '@nestjs/swagger';
+import { LiveMode } from '@prisma/client';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+
+export class CreateLiveDto {
+  @IsString() @Length(3, 80) title: string;
+  @ApiProperty({ enum: LiveMode, description: 'SOCIAL: gratis, sin venta. COMMERCE: tienda aprobada y minutos' })
+  @IsIn(Object.values(LiveMode)) mode: LiveMode;
+  @IsOptional() @IsString() @MaxLength(300) description?: string;
+}
+
+export class LiveQuery {
+  @IsOptional() @IsIn(Object.values(LiveMode)) mode?: LiveMode;
+}
+
+export class ProductRefDto {
+  @IsString() @MaxLength(40) productId: string;
+  @IsOptional() @IsString() @MaxLength(20) option?: string;
+}
+
+export class OfferDto {
+  @IsString() @MaxLength(40) productId: string;
+  @IsInt() @Min(5) @Max(70) percent: number;
+  @ApiProperty({ enum: [1, 3, 5] }) @IsIn([1, 3, 5]) minutes: number;
+  @IsInt() @Min(1) @Max(500) units: number;
+}
+
+export class GameDto {
+  @IsString() @Length(5, 140) question: string;
+  @IsArray() @ArrayMinSize(2) @ArrayMaxSize(4) @IsString({ each: true }) @Length(1, 40, { each: true }) options: string[];
+  @IsInt() @Min(0) @Max(3) correctIndex: number;
+  @ApiProperty({ description: 'Descuento del cupón para quienes acierten (lo asume la tienda)' })
+  @IsInt() @Min(5) @Max(50) prizePercent: number;
+}
+
+export class AnswerDto {
+  @IsInt() @Min(0) @Max(3) choice: number;
+}
+
+export class GrantCreditsDto {
+  @IsString() @MaxLength(40) userId: string;
+  @IsInt() @Min(-360000) @Max(360000) seconds: number;
+  @IsString() @Length(3, 300) note: string;
+}

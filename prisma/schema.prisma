@@ -1,0 +1,1104 @@
+// LIVEZA — modelo de datos del MVP (Documento Integral v1, sección 10).
+// Convenciones: ids cuid, montos DECIMAL(12,2) + moneda ISO-4217 (PEN por defecto), fechas en UTC.
+// Fuera del MVP a propósito (ADR-008 y sección 2): monedas virtuales, regalos, retiros, KYC, envíos.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// IDENTITY & PROFILES
+// ============================================
+
+enum UserRole {
+  VIEWER
+  CREATOR
+  SELLER
+  MODERATOR
+  ADMIN
+  SUPPORT
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  BANNED
+  DELETED
+}
+
+// Perfil 1:1 embebido en users (handle = username) para no duplicar tabla en el MVP.
+model User {
+  id              String     @id @default(cuid())
+  email           String     @unique
+  phone           String?    @unique
+  passwordHash    String
+  roles           UserRole[] @default([VIEWER])
+  status          UserStatus @default(PENDING_VERIFICATION)
+  emailVerifiedAt DateTime?
+  termsAcceptedAt DateTime?
+  mfaSecret       String? // secreto TOTP cifrado con AES-256-GCM (MFA_ENCRYPTION_KEY)
+  mfaEnabledAt    DateTime? // MFA obligatorio para usar permisos ADMIN
+
+  username    String  @unique
+  displayName String
+  bio         String?
+  avatarUrl   String?
+  isPrivate   Boolean @default(false)
+  language    String  @default("es")
+  timezone    String  @default("America/Lima")
+
+  lastLoginAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  sessions           UserSession[]
+  verificationCodes  VerificationCode[]
+  following          Follow[]            @relation("Follower")
+  followers          Follow[]            @relation("Followed")
+  blocking           Block[]             @relation("Blocker")
+  blockedBy          Block[]             @relation("Blocked")
+  videos             Video[]
+  lives              LiveSession[]
+  store              Store?
+  cartItems          CartItem[]
+  orders             Order[]
+  packagePurchases   PackagePurchase[]
+  creditLedger       CreditLedger[]
+  creditReservations CreditReservation[]
+  chatMessages       ChatMessage[]
+  moderationDone     ModerationAction[]  @relation("ModerationActor")
+  moderationRecv     ModerationAction[]  @relation("ModerationTarget")
+  notifications      Notification[]
+  reports            Report[]            @relation("Reporter")
+  auditLogs          AuditLog[]
+  videoLikes         VideoLike[]
+  videoViews         VideoView[]
+  videoComments      VideoComment[]
+  holds              Hold[]
+  coupons            Coupon[]
+  gameAnswers        LiveGameAnswer[]
+  communitiesOwned   Community[]
+  memberships        CommunityMember[]
+  communityPosts     CommunityPost[]
+  postLikes          CommunityPostLike[]
+  postComments       CommunityComment[]
+  lessonProgress     LessonProgress[]
+  eventRsvps         EventRsvp[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("users")
+}
+
+model UserSession {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique // sha256 del refresh token; nunca el token en claro
+  userAgent String?
+  ipAddress String?
+  mfa       Boolean   @default(false) // la sesión se abrió con código TOTP
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("user_sessions")
+}
+
+enum CodePurpose {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+// Códigos de 6 dígitos enviados por correo. Solo se guarda el hash; máx. 5 intentos y 15 min de vida.
+model VerificationCode {
+  id        String      @id @default(cuid())
+  userId    String
+  purpose   CodePurpose
+  codeHash  String
+  attempts  Int         @default(0)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime    @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, createdAt])
+  @@map("verification_codes")
+}
+
+model Follow {
+  followerId String
+  followedId String
+  createdAt  DateTime @default(now())
+  follower   User     @relation("Follower", fields: [followerId], references: [id], onDelete: Cascade)
+  followed   User     @relation("Followed", fields: [followedId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followedId])
+  @@index([followedId])
+  @@map("follows")
+}
+
+enum BlockKind {
+  BLOCK // no ve ni interactúa
+  MUTE // solo deja de ver su contenido
+}
+
+model Block {
+  blockerId String
+  blockedId String
+  kind      BlockKind @default(BLOCK)
+  reason    String?
+  createdAt DateTime  @default(now())
+  blocker   User      @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blocked   User      @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+
+  @@id([blockerId, blockedId])
+  @@index([blockedId])
+  @@map("blocks")
+}
+
+// ============================================
+// CONTENT
+// ============================================
+
+model Category {
+  id        String        @id @default(cuid())
+  slug      String        @unique
+  name      String
+  isActive  Boolean       @default(true)
+  sortOrder Int           @default(0)
+  videos    Video[]
+  lives     LiveSession[]
+
+  @@map("categories")
+}
+
+enum VideoStatus {
+  UPLOADING
+  PROCESSING
+  PENDING_REVIEW // §12.3: nada se publica sin revisión; también vuelve aquí si lo denuncian
+  READY
+  REJECTED // rechazado por moderación: su huella bloquea resubirlo
+  FAILED
+  REMOVED
+}
+
+enum Visibility {
+  PUBLIC
+  FOLLOWERS
+  PRIVATE
+}
+
+model Video {
+  id                String             @id @default(cuid())
+  ownerId           String
+  owner             User               @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  categoryId        String?
+  category          Category?          @relation(fields: [categoryId], references: [id])
+  mediaProviderId   String?            @unique
+  playbackUrl       String?
+  thumbnailUrl      String?
+  caption           String?
+  tags              String[]
+  durationSeconds   Int?
+  fingerprint       String? // bytes:duración:ancho x alto del original; detecta resubidas del mismo archivo
+  rightsDeclaredAt  DateTime? // el autor declaró ser dueño o tener licencia del contenido y el audio
+  reviewFlags       String[]           @default([]) // pistas automáticas para el moderador (texto, denuncias)
+  reviewedById      String?
+  reviewedAt        DateTime?
+  reviewNote        String? // motivo visible para el autor si se rechaza
+  limited           Boolean            @default(false) // aprobado pero fuera de Para ti y Explorar (contenido límite, p. ej. lencería)
+  likeCount         Int                @default(0)
+  commentCount      Int                @default(0)
+  viewCount         Int                @default(0) // vistas únicas por usuario y día
+  status            VideoStatus        @default(UPLOADING)
+  visibility        Visibility         @default(PUBLIC)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  deletedAt         DateTime?
+  moderationActions ModerationAction[]
+  likes             VideoLike[]
+  views             VideoView[]
+  comments          VideoComment[]
+  lessons           Lesson[]
+
+  @@index([status, visibility, createdAt]) // feed
+  @@index([ownerId, createdAt])
+  @@index([categoryId])
+  @@index([fingerprint])
+  @@map("videos")
+}
+
+// ============================================
+// LIVE SESSIONS (máquina de estados: sección 6.3)
+// ============================================
+
+model VideoLike {
+  userId    String
+  videoId   String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+
+  @@id([userId, videoId])
+  @@index([videoId])
+  @@map("video_likes")
+}
+
+// Una fila por video, usuario y día: evita inflar vistas (RF-003) y servirá para la exposición gradual.
+// ponytail: purgar filas de más de 90 días cuando la tabla pese; viewCount ya guarda el total.
+model VideoView {
+  videoId  String
+  viewerId String
+  day      DateTime @db.Date
+  video    Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  viewer   User     @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+
+  @@id([videoId, viewerId, day])
+  @@map("video_views")
+}
+
+enum LiveMode {
+  SOCIAL // gratuito, sin herramientas comerciales
+  COMMERCE // requiere saldo reservado y tienda aprobada
+}
+
+enum LiveStatus {
+  DRAFT
+  CREATED
+  STARTING
+  LIVE
+  RECONNECTING
+  ENDING
+  ENDED
+  FAILED
+  CANCELLED
+}
+
+// Sin stream keys: las credenciales de emisión son efímeras y las entrega el adapter, nunca se persisten.
+model LiveSession {
+  id           String     @id @default(cuid())
+  hostId       String
+  host         User       @relation(fields: [hostId], references: [id])
+  mode         LiveMode
+  status       LiveStatus @default(DRAFT)
+  title        String
+  description  String?
+  thumbnailUrl String?
+  categoryId   String?
+  category     Category?  @relation(fields: [categoryId], references: [id])
+  visibility   Visibility @default(PUBLIC)
+  storeId      String? // solo COMMERCE
+  store        Store?     @relation(fields: [storeId], references: [id])
+
+  provider          String? // p. ej. "ivs", "fake"
+  providerSessionId String?
+  playbackUrl       String?
+
+  scheduledAt   DateTime?
+  startedAt     DateTime?
+  endedAt       DateTime?
+  failureReason String?
+  peakViewers   Int       @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  products          LiveProduct[]
+  chatMessages      ChatMessage[]
+  moderationActions ModerationAction[]
+  orders            Order[]
+  creditReservation CreditReservation?
+  offers            LiveOffer[]
+  games             LiveGame[]
+  holds             Hold[]
+  events            CommunityEvent[]
+
+  @@unique([provider, providerSessionId])
+  @@index([status, mode, startedAt]) // directorio LIVE
+  @@index([hostId, createdAt])
+  @@map("live_sessions")
+}
+
+model LiveProduct {
+  liveSessionId String
+  productId     String
+  sortOrder     Int         @default(0)
+  isActive      Boolean     @default(true)
+  pinnedAt      DateTime? // no nulo = producto fijado actualmente
+  liveSession   LiveSession @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
+  product       Product     @relation(fields: [productId], references: [id])
+
+  @@id([liveSessionId, productId])
+  @@map("live_products")
+}
+
+enum ChatMessageStatus {
+  VISIBLE
+  DELETED
+  FLAGGED
+}
+
+model ChatMessage {
+  id            String            @id @default(cuid())
+  liveSessionId String
+  userId        String
+  body          String            @db.VarChar(500)
+  status        ChatMessageStatus @default(VISIBLE)
+  createdAt     DateTime          @default(now())
+  liveSession   LiveSession       @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
+  user          User              @relation(fields: [userId], references: [id])
+
+  @@index([liveSessionId, createdAt]) // historial cursor-based
+  @@map("chat_messages")
+}
+
+enum ModerationActionType {
+  WARN
+  DELETE_MESSAGE
+  MUTE
+  KICK
+  BLOCK
+  SUSPEND
+  BAN
+}
+
+model ModerationAction {
+  id            String               @id @default(cuid())
+  actorId       String
+  targetUserId  String?
+  liveSessionId String?
+  messageId     String?
+  videoId       String? // WARN con videoId = strike por contenido retirado
+  action        ModerationActionType
+  reason        String
+  expiresAt     DateTime?
+  createdAt     DateTime             @default(now())
+  actor         User                 @relation("ModerationActor", fields: [actorId], references: [id])
+  targetUser    User?                @relation("ModerationTarget", fields: [targetUserId], references: [id])
+  liveSession   LiveSession?         @relation(fields: [liveSessionId], references: [id])
+  video         Video?               @relation(fields: [videoId], references: [id])
+
+  @@index([liveSessionId, targetUserId])
+  @@index([targetUserId, createdAt])
+  @@map("moderation_actions")
+}
+
+// ============================================
+// SELLER & CATALOG
+// ============================================
+
+enum StoreStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// Métodos externos (sección 3.3): solo datos de contacto, nunca credenciales bancarias.
+model Store {
+  id                  String             @id @default(cuid())
+  ownerId             String             @unique // MVP: una tienda por vendedor
+  owner               User               @relation(fields: [ownerId], references: [id])
+  name                String
+  slug                String             @unique
+  description         String?
+  logoUrl             String?
+  status              StoreStatus        @default(ACTIVE)
+  verificationStatus  VerificationStatus @default(PENDING)
+  whatsappNumber      String?
+  yapeNumber          String?
+  plinNumber          String?
+  externalCheckoutUrl String?
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  products Product[]
+  lives    LiveSession[]
+  orders   Order[]
+  holds    Hold[]
+  coupons  Coupon[]
+
+  @@map("stores")
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+// ponytail: sin variantes en el MVP. Agregar tabla product_variants cuando un vendedor real las pida.
+model Product {
+  id          String        @id @default(cuid())
+  storeId     String
+  store       Store         @relation(fields: [storeId], references: [id])
+  title       String
+  description String?
+  price       Decimal       @db.Decimal(12, 2)
+  currency    String        @default("PEN") @db.Char(3)
+  stock       Int           @default(0) // CHECK (stock >= 0) en la migración
+  status      ProductStatus @default(DRAFT)
+  images      String[]
+  options     String[]      @default([]) // tallas o variantes ("S", "M", "L"). ponytail: un solo stock para todas; tabla de variantes cuando un vendedor lo pida
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  liveProducts LiveProduct[]
+  cartItems    CartItem[]
+  orderItems   OrderItem[]
+  holds        Hold[]
+  offers       LiveOffer[]
+
+  @@index([storeId, status])
+  @@map("products")
+}
+
+// ============================================
+// CART & ORDERS
+// ============================================
+
+model CartItem {
+  userId    String
+  productId String
+  quantity  Int // CHECK (quantity > 0)
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([userId, productId])
+  @@map("cart_items")
+}
+
+enum OrderStatus {
+  DRAFT
+  PENDING_PAYMENT
+  PAYMENT_UNDER_REVIEW
+  PAID
+  PROCESSING
+  FULFILLED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  YAPE
+  PLIN
+  WHATSAPP
+  EXTERNAL_LINK
+}
+
+// El stock se descuenta al crear el pedido (misma transacción) y vuelve si expira la reserva o se cancela.
+model Order {
+  id                   String        @id @default(cuid())
+  buyerId              String
+  storeId              String // MVP: un pedido = una tienda (ADR-012)
+  liveSessionId        String? // atribución al LIVE donde se compró
+  status               OrderStatus   @default(PENDING_PAYMENT)
+  paymentMethod        PaymentMethod
+  currency             String        @db.Char(3)
+  subtotal             Decimal       @db.Decimal(12, 2)
+  discount             Decimal       @default(0) @db.Decimal(12, 2) // cupón ganado en un LIVE; lo asume la tienda
+  total                Decimal       @db.Decimal(12, 2)
+  buyerNote            String?
+  idempotencyKey       String
+  reservationExpiresAt DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  buyer           User             @relation(fields: [buyerId], references: [id])
+  store           Store            @relation(fields: [storeId], references: [id])
+  liveSession     LiveSession?     @relation(fields: [liveSessionId], references: [id])
+  items           OrderItem[]
+  paymentAttempts PaymentAttempt[]
+  holds           Hold[]
+  coupon          Coupon?
+
+  @@unique([buyerId, idempotencyKey]) // doble clic = mismo pedido (TC-ORD-001)
+  @@index([storeId, status, createdAt])
+  @@index([buyerId, createdAt])
+  @@index([status, reservationExpiresAt]) // job de expiración de reservas
+  @@map("orders")
+}
+
+model OrderItem {
+  id            String  @id @default(cuid())
+  orderId       String
+  productId     String
+  titleSnapshot String
+  option        String?
+  unitPrice     Decimal @db.Decimal(12, 2)
+  quantity      Int
+  lineTotal     Decimal @db.Decimal(12, 2)
+  order         Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product       Product @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+enum PaymentAttemptStatus {
+  PENDING
+  UNDER_REVIEW // comprobante subido: NO equivale a pagado (sección 3.3)
+  CONFIRMED
+  REJECTED
+  EXPIRED
+}
+
+// Pago de un pedido o de un paquete (exactamente uno de los dos; CHECK en la migración).
+model PaymentAttempt {
+  id                String               @id @default(cuid())
+  orderId           String?
+  packagePurchaseId String?
+  method            String // YAPE, PLIN, una pasarela futura...
+  externalReference String?
+  amount            Decimal              @db.Decimal(12, 2)
+  currency          String               @db.Char(3)
+  status            PaymentAttemptStatus @default(PENDING)
+  evidenceUrl       String?
+  idempotencyKey    String               @unique
+  reviewedById      String?
+  reviewedAt        DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  order             Order?               @relation(fields: [orderId], references: [id])
+  packagePurchase   PackagePurchase?     @relation(fields: [packagePurchaseId], references: [id])
+
+  @@unique([method, externalReference]) // webhook repetido = mismo pago (TC-PAY-002)
+  @@index([orderId])
+  @@index([packagePurchaseId])
+  @@index([status, createdAt])
+  @@map("payment_attempts")
+}
+
+// ============================================
+// PACKAGES & LEDGER (secciones 3.2 y RF-010)
+// ============================================
+
+// Paquetes administrables desde backoffice: ningún precio vive en el código.
+model Package {
+  id              String            @id @default(cuid())
+  name            String
+  description     String?
+  durationSeconds Int
+  price           Decimal           @db.Decimal(12, 2)
+  currency        String            @default("PEN") @db.Char(3)
+  validityDays    Int
+  isActive        Boolean           @default(true)
+  sortOrder       Int               @default(0)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  purchases       PackagePurchase[]
+
+  @@map("packages")
+}
+
+enum PackagePurchaseStatus {
+  PENDING_PAYMENT
+  PAYMENT_UNDER_REVIEW
+  PAID // recién aquí se acredita saldo en el ledger
+  CANCELLED
+  REFUNDED
+}
+
+// Snapshot del paquete al comprar: cambiar el catálogo no altera compras pasadas.
+model PackagePurchase {
+  id              String                @id @default(cuid())
+  userId          String
+  packageId       String
+  status          PackagePurchaseStatus @default(PENDING_PAYMENT)
+  secondsSnapshot Int
+  priceSnapshot   Decimal               @db.Decimal(12, 2)
+  currency        String                @db.Char(3)
+  idempotencyKey  String
+  paidAt          DateTime?
+  expiresAt       DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  user            User                  @relation(fields: [userId], references: [id])
+  package         Package               @relation(fields: [packageId], references: [id])
+  paymentAttempts PaymentAttempt[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status])
+  @@map("package_purchases")
+}
+
+enum CreditEntryType {
+  PURCHASE // +segundos al confirmarse el pago
+  RESERVE // -segundos reservados al iniciar LIVE comercial
+  RELEASE // +la reserva completa al finalizar
+  CONSUME // -segundos realmente emitidos
+  ADJUSTMENT // ± ajuste administrativo con motivo
+  EXPIRATION // -saldo vencido
+}
+
+// Libro inmutable (trigger en la migración bloquea UPDATE/DELETE).
+// Saldo disponible = SUM(secondsDelta). Al cerrar un LIVE: RELEASE +reserva y CONSUME -real,
+// así reserva/liberación se anulan y el neto es exactamente lo consumido (TC-LED-001).
+model CreditLedger {
+  id             String          @id @default(cuid())
+  userId         String
+  type           CreditEntryType
+  secondsDelta   Int
+  referenceType  String // package_purchase | live_session | admin
+  referenceId    String
+  idempotencyKey String          @unique
+  note           String?
+  createdById    String?
+  createdAt      DateTime        @default(now())
+  user           User            @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("credit_ledger")
+}
+
+enum CreditReservationStatus {
+  ACTIVE
+  SETTLED
+  RELEASED
+}
+
+model CreditReservation {
+  id              String                  @id @default(cuid())
+  liveSessionId   String                  @unique // una reserva por sesión
+  userId          String
+  reservedSeconds Int
+  consumedSeconds Int                     @default(0)
+  status          CreditReservationStatus @default(ACTIVE)
+  createdAt       DateTime                @default(now())
+  settledAt       DateTime?
+  liveSession     LiveSession             @relation(fields: [liveSessionId], references: [id])
+  user            User                    @relation(fields: [userId], references: [id])
+
+  @@index([userId, status])
+  @@map("credit_reservations")
+}
+
+// ============================================
+// NOTIFICATIONS, TRUST & AUDIT
+// ============================================
+
+enum NotificationType {
+  NEW_FOLLOWER
+  LIVE_STARTED
+  ORDER_UPDATED
+  COMMENT
+  PACKAGE_CREDITED
+  MODERATION
+  SYSTEM
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  payload   Json
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+enum ReportTargetType {
+  USER
+  VIDEO
+  LIVE
+  CHAT_MESSAGE
+  PRODUCT
+}
+
+// Taxonomía de motivos; el texto legal de las reglas de comunidad lo define el equipo legal (§12.3).
+enum ReportReason {
+  COPYRIGHT
+  SEXUAL_CONTENT
+  MINOR_SAFETY
+  VIOLENCE
+  HATE
+  HARASSMENT
+  SCAM
+  ILLEGAL_GOODS
+  SPAM
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  IN_REVIEW
+  ACTIONED
+  DISMISSED
+}
+
+model Report {
+  id             String           @id @default(cuid())
+  reporterId     String
+  targetType     ReportTargetType
+  targetId       String
+  reason         ReportReason
+  details        String?
+  copyrightClaim Json? // titular, contacto, obra y declaraciones de buena fe (aviso de retiro)
+  status         ReportStatus     @default(OPEN)
+  resolvedById   String?
+  resolvedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  reporter       User             @relation("Reporter", fields: [reporterId], references: [id])
+
+  @@unique([reporterId, targetType, targetId]) // una denuncia por persona y contenido
+  @@index([status, createdAt])
+  @@index([targetType, targetId])
+  @@map("reports")
+}
+
+// before/after deben ser snapshots seguros (sin hashes, tokens ni datos bancarios).
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  before     Json?
+  after      Json?
+  reason     String?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  actor      User?    @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
+}
+
+// Outbox transaccional (sección 8.5): se escribe en la misma transacción que el cambio de dominio.
+model OutboxEvent {
+  id            String    @id @default(cuid()) // = eventId
+  aggregateId   String
+  eventType     String
+  schemaVersion Int       @default(1)
+  correlationId String?
+  payload       Json
+  occurredAt    DateTime  @default(now())
+  publishedAt   DateTime?
+  attempts      Int       @default(0)
+  lastError     String?
+
+  @@index([publishedAt, occurredAt])
+  @@map("outbox_events")
+}
+
+// ============================================
+// SEPARADOS, OFERTAS Y JUEGOS EN VIVO
+// ============================================
+
+enum HoldStatus {
+  ACTIVE
+  ORDERED // pasó a un pedido
+  EXPIRED // venció sin pagar: el stock volvió
+  CANCELLED // lo quitó el comprador
+}
+
+// "Separado": una unidad apartada para el comprador (stock ya descontado) hasta expiresAt.
+// Al pagar, los separados de una tienda se convierten en un solo pedido.
+model Hold {
+  id            String       @id @default(cuid())
+  userId        String
+  productId     String
+  storeId       String
+  option        String?
+  unitPrice     Decimal      @db.Decimal(12, 2) // fijado al separar: si había oferta en el LIVE, ese precio se respeta
+  liveSessionId String?
+  offerId       String?
+  status        HoldStatus   @default(ACTIVE)
+  expiresAt     DateTime
+  orderId       String?
+  createdAt     DateTime     @default(now())
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product       Product      @relation(fields: [productId], references: [id])
+  store         Store        @relation(fields: [storeId], references: [id])
+  liveSession   LiveSession? @relation(fields: [liveSessionId], references: [id])
+  offer         LiveOffer?   @relation(fields: [offerId], references: [id])
+  order         Order?       @relation(fields: [orderId], references: [id])
+
+  @@index([userId, status])
+  @@index([status, expiresAt]) // barrido de vencidos
+  @@map("holds")
+}
+
+// Oferta relámpago: descuento por tiempo y unidades limitadas, solo dentro de un LIVE comercial.
+model LiveOffer {
+  id            String      @id @default(cuid())
+  liveSessionId String
+  productId     String
+  percent       Int // CHECK 1..90
+  units         Int
+  unitsLeft     Int // CHECK 0..units
+  endsAt        DateTime
+  createdAt     DateTime    @default(now())
+  liveSession   LiveSession @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
+  product       Product     @relation(fields: [productId], references: [id])
+  holds         Hold[]
+
+  @@index([liveSessionId, endsAt])
+  @@map("live_offers")
+}
+
+// Trivia: se gana por responder bien (no es sorteo). El premio es un cupón de la tienda.
+model LiveGame {
+  id            String           @id @default(cuid())
+  liveSessionId String
+  question      String           @db.VarChar(140)
+  options       String[]
+  correctIndex  Int // nunca se envía a los espectadores antes de resolver
+  prizePercent  Int
+  endsAt        DateTime
+  resolvedAt    DateTime?
+  createdAt     DateTime         @default(now())
+  liveSession   LiveSession      @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
+  answers       LiveGameAnswer[]
+  coupons       Coupon[]
+
+  @@index([liveSessionId, createdAt])
+  @@map("live_games")
+}
+
+model LiveGameAnswer {
+  gameId    String
+  userId    String
+  choice    Int
+  createdAt DateTime @default(now())
+  game      LiveGame @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([gameId, userId]) // una respuesta por persona
+  @@map("live_game_answers")
+}
+
+model Coupon {
+  id        String    @id @default(cuid())
+  userId    String
+  storeId   String
+  percent   Int
+  gameId    String?
+  expiresAt DateTime
+  usedAt    DateTime?
+  orderId   String?   @unique
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  store     Store     @relation(fields: [storeId], references: [id])
+  game      LiveGame? @relation(fields: [gameId], references: [id])
+  order     Order?    @relation(fields: [orderId], references: [id])
+
+  @@unique([gameId, userId])
+  @@index([userId, storeId, usedAt])
+  @@map("coupons")
+}
+
+model VideoComment {
+  id        String    @id @default(cuid())
+  videoId   String
+  userId    String
+  body      String    @db.VarChar(500)
+  createdAt DateTime  @default(now())
+  deletedAt DateTime?
+  video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([videoId, createdAt])
+  @@map("video_comments")
+}
+
+// ============================================
+// COMUNIDADES (publicaciones, clases, calendario y niveles)
+// ============================================
+
+enum CommunityRole {
+  OWNER
+  MODERATOR
+  MEMBER
+}
+
+// ponytail: solo comunidades gratuitas. La membresía de pago espera la pasarela y la comisión (decisión del negocio).
+model Community {
+  id          String            @id @default(cuid())
+  ownerId     String
+  slug        String            @unique
+  name        String
+  description String?           @db.VarChar(500)
+  coverUrl    String?
+  memberCount Int               @default(0)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  deletedAt   DateTime?
+  owner       User              @relation(fields: [ownerId], references: [id])
+  members     CommunityMember[]
+  posts       CommunityPost[]
+  courses     Course[]
+  events      CommunityEvent[]
+
+  @@index([memberCount])
+  @@map("communities")
+}
+
+model CommunityMember {
+  communityId String
+  userId      String
+  role        CommunityRole @default(MEMBER)
+  points      Int           @default(0) // me gusta recibidos en esta comunidad
+  joinedAt    DateTime      @default(now())
+  community   Community     @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([communityId, userId])
+  @@index([communityId, points])
+  @@index([userId])
+  @@map("community_members")
+}
+
+enum PostCategory {
+  GENERAL
+  QUESTION
+  PROGRESS
+  ANNOUNCEMENT // solo dueño y moderadores
+}
+
+model CommunityPost {
+  id           String              @id @default(cuid())
+  communityId  String
+  authorId     String
+  category     PostCategory        @default(GENERAL)
+  title        String              @db.VarChar(120)
+  body         String              @db.VarChar(5000)
+  imageUrl     String?
+  pinnedAt     DateTime?
+  likeCount    Int                 @default(0)
+  commentCount Int                 @default(0)
+  createdAt    DateTime            @default(now())
+  deletedAt    DateTime?
+  community    Community           @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  author       User                @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  likes        CommunityPostLike[]
+  comments     CommunityComment[]
+
+  @@index([communityId, createdAt])
+  @@map("community_posts")
+}
+
+model CommunityPostLike {
+  postId    String
+  userId    String
+  createdAt DateTime      @default(now())
+  post      CommunityPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([postId, userId])
+  @@map("community_post_likes")
+}
+
+model CommunityComment {
+  id        String        @id @default(cuid())
+  postId    String
+  authorId  String
+  body      String        @db.VarChar(2000)
+  createdAt DateTime      @default(now())
+  deletedAt DateTime?
+  post      CommunityPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author    User          @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt])
+  @@map("community_comments")
+}
+
+model Course {
+  id          String    @id @default(cuid())
+  communityId String
+  title       String    @db.VarChar(120)
+  description String?   @db.VarChar(1000)
+  coverUrl    String?
+  minLevel    Int       @default(1) // se abre al llegar a este nivel en la comunidad
+  sortOrder   Int       @default(0)
+  createdAt   DateTime  @default(now())
+  community   Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  lessons     Lesson[]
+
+  @@index([communityId, sortOrder])
+  @@map("courses")
+}
+
+// El video de una lección es un Video del dueño ya aprobado por moderación (misma regla que el resto del contenido).
+model Lesson {
+  id        String           @id @default(cuid())
+  courseId  String
+  title     String           @db.VarChar(120)
+  body      String?          @db.VarChar(5000)
+  videoId   String?
+  sortOrder Int              @default(0)
+  course    Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  video     Video?           @relation(fields: [videoId], references: [id])
+  progress  LessonProgress[]
+
+  @@index([courseId, sortOrder])
+  @@map("lessons")
+}
+
+model LessonProgress {
+  lessonId    String
+  userId      String
+  completedAt DateTime @default(now())
+  lesson      Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([lessonId, userId])
+  @@map("lesson_progress")
+}
+
+enum EventKind {
+  LIVE
+  CHALLENGE
+  MEETUP
+}
+
+model CommunityEvent {
+  id              String       @id @default(cuid())
+  communityId     String
+  title           String       @db.VarChar(120)
+  description     String?      @db.VarChar(1000)
+  kind            EventKind    @default(LIVE)
+  startsAt        DateTime
+  durationMinutes Int          @default(60)
+  liveSessionId   String?
+  rsvpCount       Int          @default(0)
+  createdAt       DateTime     @default(now())
+  community       Community    @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  liveSession     LiveSession? @relation(fields: [liveSessionId], references: [id])
+  rsvps           EventRsvp[]
+
+  @@index([communityId, startsAt])
+  @@map("community_events")
+}
+
+model EventRsvp {
+  eventId   String
+  userId    String
+  createdAt DateTime       @default(now())
+  event     CommunityEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+  @@map("event_rsvps")
+}

@@ -1,0 +1,48 @@
+import { JwtService } from '@nestjs/jwt';
+import { LiveStatus } from '@prisma/client';
+import { LiveService } from './live.service';
+
+const config = (env: Record<string, string>) => ({ get: (k: string) => env[k] });
+const LK = { LIVEKIT_URL: 'wss://x.livekit.cloud', LIVEKIT_API_KEY: 'APIkey', LIVEKIT_API_SECRET: 'secret-secret-secret-secret-1234' };
+
+describe('LiveService.token', () => {
+  const prisma = { liveSession: { findUnique: async () => ({ hostId: 'host', status: LiveStatus.LIVE }) } };
+
+  it('answers 503 when LiveKit is not configured', async () => {
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    await expect(svc.token(null, 'l1')).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('only the host may publish; viewers (even anonymous) subscribe to the room', async () => {
+    const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+    const jwt = new JwtService();
+    const host = await svc.token({ id: 'host', username: 'ana' } as any, 'l1');
+    const anon = await svc.token(null, 'l1');
+    const h = jwt.verify(host.token, { secret: LK.LIVEKIT_API_SECRET });
+    const a = jwt.verify(anon.token, { secret: LK.LIVEKIT_API_SECRET });
+    expect(h).toMatchObject({ iss: 'APIkey', sub: 'host', video: { room: 'l1', roomJoin: true, canPublish: true } });
+    expect(a.video.canPublish).toBe(false);
+    expect(a.sub).toMatch(/^anon-/);
+  });
+});
+
+describe('LiveService.resolveGame', () => {
+  it('resolves once and gives coupons only to correct answers', async () => {
+    let resolved = false;
+    const coupons: any[] = [];
+    const tx = {
+      liveGame: {
+        updateMany: async () => (resolved ? { count: 0 } : ((resolved = true), { count: 1 })),
+        findUniqueOrThrow: async () => ({ liveSessionId: 'l1', correctIndex: 2, prizePercent: 15, liveSession: { storeId: 's1', status: LiveStatus.LIVE } }),
+      },
+      liveGameAnswer: { findMany: async (a: any) => [{ userId: 'u1', choice: 2 }, { userId: 'u2', choice: 0 }].filter((x) => x.choice === a.where.choice) },
+      coupon: { createMany: async ({ data }: any) => coupons.push(...data) },
+    };
+    const svc = new LiveService({ $transaction: (fn: any) => fn(tx) } as any, config({}) as any, {} as any);
+    const emitted: any[] = [];
+    svc.emit = (_id, ev, data) => emitted.push([ev, data]);
+    await Promise.all([svc.resolveGame('g1'), svc.resolveGame('g1')]);
+    expect(coupons).toEqual([expect.objectContaining({ userId: 'u1', storeId: 's1', percent: 15, gameId: 'g1' })]);
+    expect(emitted).toEqual([['game_result', expect.objectContaining({ correctIndex: 2, winners: 1 })]]);
+  });
+});

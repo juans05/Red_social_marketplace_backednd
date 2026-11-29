@@ -1,0 +1,183 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { BlockKind, NotificationType, Prisma, UserStatus, VideoStatus, Visibility } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+
+export const PAGE_SIZE = 12;
+export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus.DELETED];
+
+const CARD_SELECT = {
+  id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
+  categoryId: true, likeCount: true, commentCount: true, viewCount: true, createdAt: true,
+  owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+} satisfies Prisma.VideoSelect;
+
+export type FeedTab = 'for_you' | 'following';
+
+// Regla única de quién puede ver un video: publicado, autor no sancionado, sin bloqueo en ningún sentido,
+// y visibilidad respetada (FOLLOWERS solo a seguidores; PRIVATE solo al autor).
+export function visibleTo(viewerId?: string | null): Prisma.VideoWhereInput {
+  return {
+    deletedAt: null,
+    status: VideoStatus.READY,
+    owner: {
+      status: { notIn: HIDDEN_OWNER },
+      ...(viewerId && {
+        blockedBy: { none: { blockerId: viewerId, kind: BlockKind.BLOCK } },
+        blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } },
+      }),
+    },
+    OR: [
+      { visibility: Visibility.PUBLIC },
+      ...(viewerId
+        ? [{ ownerId: viewerId }, { visibility: Visibility.FOLLOWERS, owner: { followers: { some: { followerId: viewerId } } } }]
+        : []),
+    ],
+  };
+}
+
+// Lo que se recomienda a desconocidos: público y no limitado por moderación. Silenciados fuera.
+const recommendable = (viewerId?: string | null): Prisma.VideoWhereInput => ({
+  visibility: Visibility.PUBLIC,
+  limited: false,
+  ...(viewerId && { owner: { blockedBy: { none: { blockerId: viewerId } } } }),
+});
+
+@Injectable()
+export class FeedService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  private async page(viewerId: string | null | undefined, where: Prisma.VideoWhereInput, orderBy: Prisma.VideoOrderByWithRelationInput[], cursor?: string) {
+    const rows = await this.prisma.video.findMany({
+      where,
+      orderBy: [...orderBy, { id: 'desc' }],
+      take: PAGE_SIZE + 1,
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+      select: { ...CARD_SELECT, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
+    });
+    const items = rows.slice(0, PAGE_SIZE).map((row) => {
+      const { likes, ...v } = row as Omit<typeof row, 'likes'> & { likes?: unknown[] };
+      return { ...v, likedByMe: !!likes?.length };
+    });
+    return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
+  }
+
+  // RF-003 "Para ti" con reglas simples: lo más reciente recomendable. Siguiendo: todo lo visible de quienes sigo.
+  feed(viewerId: string | null, tab: FeedTab, cursor?: string) {
+    if (tab === 'following') {
+      if (!viewerId) return { items: [], nextCursor: null };
+      return this.page(viewerId, {
+        AND: [visibleTo(viewerId), { owner: { followers: { some: { followerId: viewerId } }, blockedBy: { none: { blockerId: viewerId } } } }],
+      }, [{ createdAt: 'desc' }], cursor);
+    }
+    return this.page(viewerId, { AND: [visibleTo(viewerId), recommendable(viewerId)] }, [{ createdAt: 'desc' }], cursor);
+  }
+
+  // Tendencias de los últimos 30 días, opcionalmente por categoría.
+  explore(viewerId: string | null, categoryId?: string, cursor?: string) {
+    return this.page(viewerId, {
+      AND: [visibleTo(viewerId), recommendable(viewerId), { createdAt: { gt: new Date(Date.now() - 30 * 86_400_000) } }, categoryId ? { categoryId } : {}],
+    }, [{ likeCount: 'desc' }, { viewCount: 'desc' }, { createdAt: 'desc' }], cursor);
+  }
+
+  // ponytail: ILIKE recorre la tabla; añadir índice pg_trgm en caption/username cuando la búsqueda se sienta lenta.
+  async search(viewerId: string | null, q: string) {
+    const term = q.trim();
+    const [users, videos] = await Promise.all([
+      this.prisma.user.findMany({
+        where: {
+          deletedAt: null,
+          status: { notIn: HIDDEN_OWNER },
+          OR: [{ username: { contains: term, mode: 'insensitive' } }, { displayName: { contains: term, mode: 'insensitive' } }],
+          ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }),
+        },
+        select: { id: true, username: true, displayName: true, avatarUrl: true },
+        take: 10,
+      }),
+      this.page(viewerId, {
+        AND: [visibleTo(viewerId), recommendable(viewerId), {
+          OR: [{ caption: { contains: term, mode: 'insensitive' } }, { tags: { has: term.toLowerCase().replace(/^#/, '') } }],
+        }],
+      }, [{ createdAt: 'desc' }]),
+    ]);
+    return { users, videos: videos.items };
+  }
+
+  // Videos de un perfil: incluye los limitados (el perfil no es recomendación).
+  profileVideos(viewerId: string | null, ownerId: string, cursor?: string) {
+    return this.page(viewerId, { AND: [visibleTo(viewerId), { ownerId }] }, [{ createdAt: 'desc' }], cursor);
+  }
+
+  private async assertVisible(viewerId: string, id: string) {
+    if (!(await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { id: true } }))) {
+      throw new NotFoundException('Video no disponible');
+    }
+  }
+
+  // Me gusta idempotente: la fila única evita dobles conteos aunque el usuario toque dos veces.
+  async like(userId: string, id: string, on: boolean) {
+    if (on) await this.assertVisible(userId, id);
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = on
+        ? await tx.videoLike.createMany({ data: [{ userId, videoId: id }], skipDuplicates: true })
+        : await tx.videoLike.deleteMany({ where: { userId, videoId: id } });
+      const v = count
+        ? await tx.video.update({ where: { id }, data: { likeCount: { increment: on ? 1 : -1 } }, select: { likeCount: true } })
+        : await tx.video.findUniqueOrThrow({ where: { id }, select: { likeCount: true } });
+      return { liked: on, likeCount: v.likeCount };
+    });
+  }
+
+  // Una vista por usuario, video y día (UTC). ponytail: los anónimos no cuentan; sumar con un id de dispositivo si hace falta.
+  async view(userId: string, id: string) {
+    await this.assertVisible(userId, id);
+    const day = new Date(new Date().toISOString().slice(0, 10));
+    const { count } = await this.prisma.videoView.createMany({ data: [{ videoId: id, viewerId: userId, day }], skipDuplicates: true });
+    if (count) await this.prisma.video.update({ where: { id }, data: { viewCount: { increment: 1 } } });
+    return { counted: count > 0 };
+  }
+
+  // Comentarios: los ve quien puede ver el video. El autor del video puede borrar cualquiera; cada quien, los suyos.
+  async comments(viewerId: string | null, id: string, cursor?: string) {
+    if (!(await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { id: true } }))) throw new NotFoundException('Video no disponible');
+    const rows = await this.prisma.videoComment.findMany({
+      where: {
+        videoId: id, deletedAt: null, user: { status: { notIn: HIDDEN_OWNER } },
+        ...(viewerId && { user: { status: { notIn: HIDDEN_OWNER }, blockedBy: { none: { blockerId: viewerId } }, blocking: { none: { blockedId: viewerId } } } }),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: PAGE_SIZE * 2 + 1,
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+      select: { id: true, body: true, createdAt: true, user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+    });
+    const items = rows.slice(0, PAGE_SIZE * 2);
+    return { items, nextCursor: rows.length > PAGE_SIZE * 2 ? items.at(-1)!.id : null };
+  }
+
+  async comment(userId: string, id: string, body: string) {
+    await this.assertVisible(userId, id);
+    const video = await this.prisma.video.findUniqueOrThrow({ where: { id }, select: { ownerId: true } });
+    const c = await this.prisma.$transaction(async (tx) => {
+      const c = await tx.videoComment.create({ data: { videoId: id, userId, body: body.trim() }, select: { id: true, body: true, createdAt: true, user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } });
+      await tx.video.update({ where: { id }, data: { commentCount: { increment: 1 } } });
+      return c;
+    });
+    if (video.ownerId !== userId) {
+      await this.prisma.notification.create({ data: { userId: video.ownerId, type: NotificationType.COMMENT, payload: { videoId: id, commentId: c.id, username: c.user.username } } });
+    }
+    return c;
+  }
+
+  async removeComment(userId: string, commentId: string) {
+    const c = await this.prisma.videoComment.findFirst({ where: { id: commentId, deletedAt: null, OR: [{ userId }, { video: { ownerId: userId } }] }, select: { videoId: true } });
+    if (!c) throw new NotFoundException('Comentario no encontrado');
+    await this.prisma.$transaction([
+      this.prisma.videoComment.update({ where: { id: commentId }, data: { deletedAt: new Date() } }),
+      this.prisma.video.update({ where: { id: c.videoId }, data: { commentCount: { decrement: 1 } } }),
+    ]);
+    return { ok: true };
+  }
+
+  categories() {
+    return this.prisma.category.findMany({ where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], select: { id: true, slug: true, name: true } });
+  }
+}

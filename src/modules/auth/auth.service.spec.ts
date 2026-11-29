@@ -1,0 +1,171 @@
+import { BadRequestException, ExecutionContext, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { Reflector } from '@nestjs/core';
+import * as bcrypt from 'bcrypt';
+import { CodePurpose, UserRole, UserStatus } from '@prisma/client';
+import { AuthService } from './auth.service';
+import { CodesService } from './codes.service';
+import { RolesGuard } from './guards/roles.guard';
+import { seal, totp } from './totp';
+
+const matches = (row: any, where: any = {}) =>
+  Object.entries(where).every(([k, v]: [string, any]) =>
+    v && typeof v === 'object' && !(v instanceof Date)
+      ? ('gt' in v ? row[k] > v.gt : 'lt' in v ? row[k] < v.lt : true)
+      : row[k] === v,
+  );
+
+// Stand-in en memoria de las tablas que tocan AuthService y CodesService.
+function fakePrisma() {
+  const db = { users: [] as any[], sessions: [] as any[], codes: [] as any[] };
+  const table = (rows: any[], unique?: string) => ({
+    findUnique: async ({ where, include }: any) => {
+      const r = rows.find((x) => matches(x, where));
+      return r && include?.user ? { ...r, user: db.users.find((u) => u.id === r.userId) } : r ?? null;
+    },
+    findUniqueOrThrow: async ({ where }: any) => rows.find((r) => matches(r, where)),
+    findFirst: async ({ where }: any) => rows.filter((r) => matches(r, where)).at(-1) ?? null,
+    create: async ({ data }: any) => {
+      // Igual que el @unique de Postgres: un duplicado es P2002.
+      if (unique && rows.some((r) => r[unique] === data[unique])) throw new Error(`P2002 ${unique}`);
+      const row = { id: `id${rows.length}`, revokedAt: null, usedAt: null, attempts: 0, createdAt: new Date(), ...data };
+      rows.push(row);
+      return row;
+    },
+    update: async ({ where, data }: any) => Object.assign(rows.find((r) => matches(r, where)), data),
+    updateMany: async ({ where, data }: any) => {
+      const hits = rows.filter((r) => matches(r, where));
+      hits.forEach((r) => Object.assign(r, data.attempts?.increment ? { attempts: r.attempts + 1 } : data));
+      return { count: hits.length };
+    },
+  });
+  return {
+    db,
+    user: table(db.users),
+    userSession: table(db.sessions, 'tokenHash'),
+    verificationCode: table(db.codes),
+    $transaction: async (ops: Promise<unknown>[]) => Promise.all(ops),
+  };
+}
+
+const env: Record<string, string> = { JWT_ACCESS_SECRET: 'a', JWT_REFRESH_SECRET: 'r', JWT_REFRESH_EXPIRY: '2d', MFA_ENCRYPTION_KEY: 'k' };
+const config = { get: (k: string) => env[k] } as ConfigService;
+const PASS = 'Secreta123';
+
+describe('AuthService', () => {
+  let prisma: ReturnType<typeof fakePrisma>;
+  let codes: { issue: jest.Mock; consume: jest.Mock };
+  let mail: { sendCode: jest.Mock };
+  let auth: AuthService;
+  const login = (extra = {}) => auth.login({ email: 'ana@test.pe', password: PASS, ...extra });
+
+  beforeEach(async () => {
+    prisma = fakePrisma();
+    prisma.db.users.push({
+      id: 'u1', email: 'ana@test.pe', username: 'ana', displayName: 'Ana', roles: [UserRole.VIEWER],
+      status: UserStatus.ACTIVE, passwordHash: await bcrypt.hash(PASS, 4), mfaEnabledAt: null, emailVerifiedAt: null,
+    });
+    codes = { issue: jest.fn().mockResolvedValue('123456'), consume: jest.fn() };
+    mail = { sendCode: jest.fn().mockResolvedValue(undefined) };
+    auth = new AuthService(prisma as any, new JwtService(), config, codes as any, mail as any);
+  });
+
+  it('issues distinct refresh tokens for two logins in the same second', async () => {
+    const a = await login();
+    const b = await login();
+    expect(a.refreshToken).not.toBe(b.refreshToken);
+    expect(prisma.db.sessions).toHaveLength(2);
+  });
+
+  it('stores the session expiry from JWT_REFRESH_EXPIRY', async () => {
+    await login();
+    const days = (prisma.db.sessions[0].expiresAt.getTime() - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(1.99);
+    expect(days).toBeLessThanOrEqual(2);
+  });
+
+  it('rotates the refresh token and rejects reuse of the old one', async () => {
+    const { refreshToken } = await login();
+    const next = await auth.refresh({ refreshToken });
+    expect(next.refreshToken).not.toBe(refreshToken);
+    await expect(auth.refresh({ refreshToken })).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('gives the same answer for unknown email, wrong password and a banned account with a wrong password', async () => {
+    prisma.db.users[0].status = UserStatus.BANNED;
+    await expect(auth.login({ email: 'nadie@test.pe', password: PASS })).rejects.toThrow('Invalid credentials');
+    await expect(login({ password: 'Incorrecta1' })).rejects.toThrow('Invalid credentials');
+    await expect(login()).rejects.toThrow('Account is banned');
+  });
+
+  it('requires a valid TOTP code when MFA is on, and keeps the MFA flag across refresh', async () => {
+    const secret = Buffer.from('12345678901234567890');
+    Object.assign(prisma.db.users[0], { mfaEnabledAt: new Date(), mfaSecret: seal(secret, 'k') });
+    await expect(login()).rejects.toMatchObject({ response: { code: 'MFA_REQUIRED' } });
+    await expect(login({ twoFactorCode: '000000' })).rejects.toMatchObject({ response: { code: 'MFA_INVALID' } });
+    const { refreshToken } = await login({ twoFactorCode: totp(secret) });
+    await auth.refresh({ refreshToken });
+    expect(prisma.db.sessions.map((s) => s.mfa)).toEqual([true, true]);
+  });
+
+  it('resets the password only with a valid code and closes every open session', async () => {
+    await login();
+    codes.consume.mockResolvedValueOnce(false);
+    await expect(auth.resetPassword({ email: 'ana@test.pe', code: '111111', password: 'Nueva1234' })).rejects.toThrow(BadRequestException);
+    codes.consume.mockResolvedValueOnce(true);
+    await auth.resetPassword({ email: 'ana@test.pe', code: '123456', password: 'Nueva1234' });
+    expect(prisma.db.sessions.every((s) => s.revokedAt)).toBe(true);
+    await expect(login()).rejects.toThrow('Invalid credentials');
+    await expect(login({ password: 'Nueva1234' })).resolves.toHaveProperty('accessToken');
+  });
+
+  it('answers forgot-password identically for unknown emails and sends nothing', async () => {
+    const known = await auth.forgotPassword('ana@test.pe');
+    const unknown = await auth.forgotPassword('nadie@test.pe');
+    expect(unknown).toEqual(known);
+    await new Promise((r) => setImmediate(r));
+    expect(mail.sendCode).toHaveBeenCalledTimes(1);
+    expect(codes.issue).toHaveBeenCalledWith('u1', CodePurpose.PASSWORD_RESET);
+  });
+});
+
+describe('CodesService', () => {
+  it('consumes a code once and locks it after 5 wrong attempts', async () => {
+    const prisma = fakePrisma();
+    const codes = new CodesService(prisma as any);
+    const good = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(true);
+    expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, good)).toBe(false);
+
+    const next = await codes.issue('u1', CodePurpose.EMAIL_VERIFY);
+    const wrong = next === '000000' ? '000001' : '000000';
+    for (let i = 0; i < 5; i++) expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, wrong)).toBe(false);
+    expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, next)).toBe(false);
+  });
+
+  it('invalidates the previous code when a new one is issued', async () => {
+    const codes = new CodesService(fakePrisma() as any);
+    const first = await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    await codes.issue('u1', CodePurpose.PASSWORD_RESET);
+    expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, first)).toBe(false);
+  });
+});
+
+describe('RolesGuard', () => {
+  const ctx = (user: any) =>
+    ({ getHandler: () => null, getClass: () => null, switchToHttp: () => ({ getRequest: () => ({ user }) }) }) as unknown as ExecutionContext;
+  const guard = new RolesGuard({ getAllAndOverride: () => [UserRole.ADMIN] } as unknown as Reflector);
+
+  it('lets ADMIN through only on an MFA session', () => {
+    expect(guard.canActivate(ctx({ roles: [UserRole.VIEWER] }))).toBe(false);
+    expect(() => guard.canActivate(ctx({ roles: [UserRole.ADMIN], mfa: false }))).toThrow(ForbiddenException);
+    expect(guard.canActivate(ctx({ roles: [UserRole.ADMIN], mfa: true }))).toBe(true);
+  });
+
+  it('requires MFA from moderators too', () => {
+    const mod = new RolesGuard({ getAllAndOverride: () => [UserRole.MODERATOR, UserRole.ADMIN] } as unknown as Reflector);
+    expect(() => mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: false }))).toThrow(ForbiddenException);
+    expect(mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: true }))).toBe(true);
+  });
+});
