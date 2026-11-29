@@ -42,13 +42,15 @@ function fakePrisma() {
       return { count: hits.length };
     },
   });
-  return {
+  const fake = {
     db,
     user: table(db.users),
     userSession: table(db.sessions, 'tokenHash'),
     verificationCode: table(db.codes),
-    $transaction: async (ops: Promise<unknown>[]) => Promise.all(ops),
+    // Arreglo de operaciones o transacción interactiva, como en Prisma.
+    $transaction: async (ops: any): Promise<any> => (typeof ops === 'function' ? ops(fake) : Promise.all(ops)),
   };
+  return fake;
 }
 
 const env: Record<string, string> = { JWT_ACCESS_SECRET: 'a', JWT_REFRESH_SECRET: 'r', JWT_REFRESH_EXPIRY: '2d', MFA_ENCRYPTION_KEY: 'k' };

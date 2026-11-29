@@ -22,22 +22,24 @@ export class CodesService {
 
   // Emitir un código invalida los anteriores del mismo propósito. null = no se emite (ya hay uno reciente).
   async issue(userId: string, purpose: CodePurpose): Promise<string | null> {
-    const now = Date.now();
-    const last = await this.prisma.verificationCode.findFirst({ where: { userId, purpose }, orderBy: { createdAt: 'desc' } });
-    if (last && now - last.createdAt.getTime() < COOLDOWN_MS) return null;
-    const stillGood = last && !last.usedAt && last.expiresAt.getTime() > now && last.attempts < MAX_ATTEMPTS;
-    if (stillGood) {
-      const recent = await this.prisma.verificationCode.count({ where: { userId, purpose, createdAt: { gt: new Date(now - 3_600_000) } } });
-      if (recent >= MAX_PER_HOUR) return null;
-    }
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    await this.prisma.$transaction([
-      this.prisma.verificationCode.updateMany({ where: { userId, purpose, usedAt: null }, data: { usedAt: new Date() } }),
-      this.prisma.verificationCode.create({
-        data: { userId, purpose, codeHash: hashOf(userId, purpose, code).toString('hex'), expiresAt: new Date(Date.now() + TTL_MS) },
-      }),
-    ]);
-    return code;
+    return this.prisma.$transaction(async (tx) => {
+      // Bloquea la fila del usuario hasta el commit: dos pedidos simultáneos no pasan juntos la pausa ni el tope.
+      await tx.user.updateMany({ where: { id: userId }, data: { updatedAt: new Date() } });
+      const now = Date.now();
+      const last = await tx.verificationCode.findFirst({ where: { userId, purpose }, orderBy: { createdAt: 'desc' } });
+      if (last && now - last.createdAt.getTime() < COOLDOWN_MS) return null;
+      const stillGood = last && !last.usedAt && last.expiresAt.getTime() > now && last.attempts < MAX_ATTEMPTS;
+      if (stillGood) {
+        const recent = await tx.verificationCode.count({ where: { userId, purpose, createdAt: { gt: new Date(now - 3_600_000) } } });
+        if (recent >= MAX_PER_HOUR) return null;
+      }
+      const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+      await tx.verificationCode.updateMany({ where: { userId, purpose, usedAt: null }, data: { usedAt: new Date() } });
+      await tx.verificationCode.create({
+        data: { userId, purpose, codeHash: hashOf(userId, purpose, code).toString('hex'), expiresAt: new Date(now + TTL_MS) },
+      });
+      return code;
+    });
   }
 
   // true solo una vez por código válido; cada fallo cuenta como intento.
