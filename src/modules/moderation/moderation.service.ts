@@ -20,6 +20,7 @@ export class ModerationService {
   constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
 
   async report(user: AuthUser, dto: CreateReportDto) {
+    if (dto.targetType === ReportTargetType.DIRECT_MESSAGE) return this.reportMessage(user.id, dto);
     // Cuentas verificadas: una denuncia puede ocultar contenido, no se permite desde cuentas desechables.
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para denunciar' });
     const video = await this.prisma.video.findFirst({
@@ -115,21 +116,7 @@ export class ModerationService {
         where: { targetType: ReportTargetType.VIDEO, targetId: id, status: { in: OPEN } },
         data: { status: ReportStatus.ACTIONED, resolvedById: actorId, resolvedAt: new Date() },
       });
-      let suspended = false;
-      if (strike) {
-        await tx.moderationAction.create({
-          data: { actorId, targetUserId: v.ownerId, videoId: id, action: ModerationActionType.WARN, reason: `${dto.reason}: ${dto.note}` },
-        });
-        const strikes = await tx.moderationAction.count({ where: this.strikeWhere(v.ownerId) });
-        if (strikes >= STRIKES_TO_SUSPEND) {
-          suspended = true;
-          await tx.user.update({ where: { id: v.ownerId }, data: { status: UserStatus.SUSPENDED } });
-          await tx.userSession.updateMany({ where: { userId: v.ownerId, revokedAt: null }, data: { revokedAt: new Date() } });
-          await tx.moderationAction.create({
-            data: { actorId, targetUserId: v.ownerId, videoId: id, action: ModerationActionType.SUSPEND, reason: `${strikes} strikes en ${STRIKE_WINDOW_DAYS} días` },
-          });
-        }
-      }
+      const suspended = strike ? await this.strike(tx, actorId, v.ownerId, `${dto.reason}: ${dto.note}`, { videoId: id }) : false;
       await tx.auditLog.create({
         data: {
           actorId, action: 'video.reject', entityType: 'video', entityId: id, before: { status: v.status },
@@ -150,9 +137,83 @@ export class ModerationService {
     return { id, status: VideoStatus.REJECTED, ownerSuspended: result.suspended };
   }
 
+  // Strike al autor; al llegar a STRIKES_TO_SUSPEND en la ventana se suspende la cuenta y se cierran sus sesiones.
+  private async strike(tx: Prisma.TransactionClient, actorId: string, userId: string, reason: string, ref: { videoId?: string; messageId?: string }) {
+    await tx.moderationAction.create({ data: { actorId, targetUserId: userId, ...ref, action: ModerationActionType.WARN, reason } });
+    const strikes = await tx.moderationAction.count({ where: this.strikeWhere(userId) });
+    if (strikes < STRIKES_TO_SUSPEND) return false;
+    await tx.user.update({ where: { id: userId }, data: { status: UserStatus.SUSPENDED } });
+    await tx.userSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+    await tx.moderationAction.create({
+      data: { actorId, targetUserId: userId, ...ref, action: ModerationActionType.SUSPEND, reason: `${strikes} strikes en ${STRIKE_WINDOW_DAYS} días` },
+    });
+    return true;
+  }
+
+  // ---------- Mensajes del chat ----------
+
+  // Solo quien recibió el mensaje puede denunciarlo. No se oculta nada: lo decide un moderador.
+  private async reportMessage(userId: string, dto: CreateReportDto) {
+    if (dto.reason === ReportReason.COPYRIGHT) throw new BadRequestException('Los derechos de autor se denuncian sobre videos');
+    const m = await this.prisma.directMessage.findFirst({
+      where: { id: dto.targetId, senderId: { not: userId }, conversation: { members: { some: { userId } } } },
+      select: { id: true },
+    });
+    if (!m) throw new NotFoundException('Mensaje no disponible');
+    try {
+      await this.prisma.report.create({ data: { reporterId: userId, targetType: ReportTargetType.DIRECT_MESSAGE, targetId: m.id, reason: dto.reason, details: dto.details } });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new BadRequestException('Ya denunciaste este mensaje');
+      throw e;
+    }
+    return { message: 'Gracias. Revisaremos la denuncia' };
+  }
+
+  // Mensajes con denuncia abierta. El moderador ve solo el mensaje denunciado, no la conversación.
+  async messageQueue() {
+    const reports = await this.prisma.report.findMany({
+      where: { targetType: ReportTargetType.DIRECT_MESSAGE, status: { in: OPEN } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      select: { id: true, targetId: true, reason: true, details: true, createdAt: true, reporter: { select: { id: true, username: true } } },
+    });
+    const messages = await this.prisma.directMessage.findMany({
+      where: { id: { in: [...new Set(reports.map((r) => r.targetId))] } },
+      select: { id: true, body: true, createdAt: true, sender: { select: { id: true, username: true, displayName: true } } },
+    });
+    const strikes = await this.strikesByUser([...new Set(messages.map((m) => m.sender.id))]);
+    return messages.map((m) => ({ ...m, reports: reports.filter((r) => r.targetId === m.id), senderStrikes: strikes.get(m.sender.id) ?? 0 }));
+  }
+
+  // remove = borrar el mensaje y sumar strike al autor; si no, se descartan las denuncias.
+  async resolveMessage(actorId: string, id: string, remove: boolean, ip: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const m = await tx.directMessage.findUnique({ where: { id }, select: { id: true, body: true, senderId: true } });
+      if (!m) throw new NotFoundException('Mensaje no disponible');
+      const { count } = await tx.report.updateMany({
+        where: { targetType: ReportTargetType.DIRECT_MESSAGE, targetId: id, status: { in: OPEN } },
+        data: { status: remove ? ReportStatus.ACTIONED : ReportStatus.DISMISSED, resolvedById: actorId, resolvedAt: new Date() },
+      });
+      if (!count) throw new NotFoundException('El mensaje no tiene denuncias abiertas');
+      let suspended = false;
+      if (remove) {
+        await tx.directMessage.delete({ where: { id } });
+        suspended = await this.strike(tx, actorId, m.senderId, 'Mensaje retirado por denuncia', { messageId: id });
+      }
+      // El texto queda en la auditoría como evidencia aunque el mensaje se borre.
+      await tx.auditLog.create({
+        data: {
+          actorId, action: remove ? 'message.remove' : 'message.dismiss', entityType: 'direct_message', entityId: id,
+          before: { body: m.body, senderId: m.senderId }, after: { removed: remove, suspended }, ipAddress: ip,
+        },
+      });
+      return { id, removed: remove, senderSuspended: suspended };
+    });
+  }
+
   private strikeWhere(userId: string): Prisma.ModerationActionWhereInput {
     return {
-      targetUserId: userId, action: ModerationActionType.WARN, videoId: { not: null },
+      targetUserId: userId, action: ModerationActionType.WARN, OR: [{ videoId: { not: null } }, { messageId: { not: null } }],
       createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) },
     };
   }

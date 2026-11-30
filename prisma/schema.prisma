@@ -743,6 +743,7 @@ enum ReportTargetType {
   LIVE
   CHAT_MESSAGE
   PRODUCT
+  DIRECT_MESSAGE
 }
 
 // Taxonomía de motivos; el texto legal de las reglas de comunidad lo define el equipo legal (§12.3).

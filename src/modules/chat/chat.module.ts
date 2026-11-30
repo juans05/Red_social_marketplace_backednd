@@ -1,9 +1,13 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Injectable, Module, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { OnGatewayConnection, OnGatewayInit, WebSocketGateway } from '@nestjs/websockets';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Namespace, Socket } from 'socket.io';
 import { Throttle } from '@nestjs/throttler';
-import { BlockKind } from '@prisma/client';
+import { BlockKind, UserStatus } from '@prisma/client';
 import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AuthModule } from '../auth/auth.module';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { HIDDEN_OWNER } from '../videos/feed.service';
@@ -22,9 +26,9 @@ const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true
 const PAGE = 30;
 
 // Chat 1 a 1 entre amigos (se siguen mutuamente). Sin amistad o con bloqueo se puede leer el historial, no escribir.
-// ponytail: la app consulta cada pocos segundos; pasar a Socket.IO cuando haya volumen.
 @Injectable()
 export class ChatService {
+  server?: Namespace; // lo pone ChatGateway al iniciar
   constructor(private readonly prisma: PrismaService) {}
 
   private async canWrite(a: string, b: string) {
@@ -122,6 +126,8 @@ export class ChatService {
       this.prisma.conversation.update({ where: { id }, data: { lastMessageAt: now } }),
       this.prisma.conversationMember.update({ where: { conversationId_userId: { conversationId: id, userId: me } }, data: { lastReadAt: now } }),
     ]);
+    // Aviso en tiempo real a los dos (el emisor puede tener la app abierta en otro teléfono).
+    this.server?.to([`u:${c.other.id}`, `u:${me}`]).emit('message', { conversationId: id, message: m });
     return m;
   }
 }
@@ -151,5 +157,28 @@ class ChatController {
   send(@CurrentUser('id') me: string, @Param('id') id: string, @Body() dto: MessageDto) { return this.chat.send(me, id, dto.body); }
 }
 
-@Module({ controllers: [ChatController], providers: [ChatService] })
+// Avisos de mensajes nuevos. Sin token válido se desconecta; la app reconecta tras renovar la sesión.
+// ponytail: salas en memoria de la instancia; con más de una réplica, @socket.io/redis-adapter.
+@WebSocketGateway({ namespace: '/chat', cors: { origin: process.env.CORS_ORIGIN?.split(',') || true } })
+class ChatGateway implements OnGatewayInit, OnGatewayConnection {
+  constructor(private readonly chat: ChatService, private readonly jwt: JwtService, private readonly prisma: PrismaService) {}
+
+  afterInit(server: Namespace) {
+    this.chat.server = server;
+  }
+
+  async handleConnection(socket: Socket) {
+    try {
+      const { sub } = await this.jwt.verifyAsync<{ sub: string }>(String(socket.handshake.auth?.token ?? ''));
+      const ok = await this.prisma.user.count({ where: { id: sub, deletedAt: null, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } } });
+      if (!ok) throw new Error('inactive');
+      await socket.join(`u:${sub}`);
+    } catch {
+      socket.emit('unauthorized');
+      socket.disconnect(true);
+    }
+  }
+}
+
+@Module({ imports: [AuthModule], controllers: [ChatController], providers: [ChatService, ChatGateway] })
 export class ChatModule {}

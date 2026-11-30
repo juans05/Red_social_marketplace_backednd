@@ -17,7 +17,7 @@ class ReportsController {
   @Post()
   @Auth()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @ApiOperation({ summary: 'Denunciar un video (COPYRIGHT exige los datos del titular)' })
+  @ApiOperation({ summary: 'Denunciar un video o un mensaje del chat (COPYRIGHT, solo videos, exige los datos del titular)' })
   create(@CurrentUser() user: AuthUser, @Body() dto: CreateReportDto) {
     return this.moderation.report(user, dto);
   }
@@ -49,9 +49,34 @@ class ModerationController {
   }
 }
 
+@ApiTags('Moderation')
+@Controller('moderation/messages')
+@Auth(UserRole.MODERATOR, UserRole.ADMIN)
+class MessageModerationController {
+  constructor(private readonly moderation: ModerationService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Mensajes del chat denunciados, con denuncias y strikes del autor' })
+  queue() {
+    return this.moderation.messageQueue();
+  }
+
+  @Post(':id/remove')
+  @ApiOperation({ summary: 'Borrar el mensaje y sumar strike al autor (auditado)' })
+  remove(@CurrentUser('id') actorId: string, @Param('id') id: string, @Ip() ip: string) {
+    return this.moderation.resolveMessage(actorId, id, true, ip);
+  }
+
+  @Post(':id/dismiss')
+  @ApiOperation({ summary: 'Descartar las denuncias del mensaje (auditado)' })
+  dismiss(@CurrentUser('id') actorId: string, @Param('id') id: string, @Ip() ip: string) {
+    return this.moderation.resolveMessage(actorId, id, false, ip);
+  }
+}
+
 @Module({
   imports: [MediaModule],
-  controllers: [ReportsController, ModerationController],
+  controllers: [ReportsController, ModerationController, MessageModerationController],
   providers: [ModerationService],
 })
 export class ModerationModule {}

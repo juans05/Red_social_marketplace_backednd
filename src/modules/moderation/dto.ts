@@ -36,9 +36,9 @@ export class CopyrightClaimDto {
 }
 
 export class CreateReportDto {
-  // ponytail: solo videos por ahora; USER, LIVE, CHAT_MESSAGE y PRODUCT llegan con sus módulos.
-  @ApiProperty({ enum: [ReportTargetType.VIDEO] })
-  @IsIn([ReportTargetType.VIDEO], { message: 'Por ahora solo se pueden denunciar videos' })
+  // ponytail: videos y mensajes del chat; USER, LIVE, CHAT_MESSAGE y PRODUCT llegan con sus módulos.
+  @ApiProperty({ enum: [ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE] })
+  @IsIn([ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE], { message: 'Por ahora solo se pueden denunciar videos y mensajes' })
   targetType: ReportTargetType;
 
   @ApiProperty()
