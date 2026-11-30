@@ -116,7 +116,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   async storeReviews(slugOrId: string) {
     return this.prisma.review.findMany({
-      where: { store: { OR: [{ slug: slugOrId }, { id: slugOrId }] } },
+      where: { store: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE } }, // misma regla que la tienda
       orderBy: { createdAt: 'desc' },
       take: 30,
       select: {
