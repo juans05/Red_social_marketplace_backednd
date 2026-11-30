@@ -61,7 +61,10 @@ describe('LiveService: LIVE de mejores amigos', () => {
     expect(await svc.canWatch(null, 'l1')).toBe(false);
     await expect(svc.token(null, 'l1')).rejects.toMatchObject({ status: 404 });
     await expect(svc.token({ id: 'otro', username: 'x' } as any, 'l1')).rejects.toMatchObject({ status: 404 });
-    await expect(svc.token({ id: 'amiga', username: 'y' } as any, 'l1')).resolves.toMatchObject({ canPublish: false });
+    const t = await svc.token({ id: 'amiga', username: 'y' } as any, 'l1');
+    const claims = new JwtService().verify(t.token, { secret: LK.LIVEKIT_API_SECRET });
+    expect(t.canPublish).toBe(false);
+    expect(claims.exp - claims.iat).toBe(300); // token corto: sacarla de la lista le corta el acceso
   });
 
   it('a commerce LIVE cannot be limited to close friends', async () => {

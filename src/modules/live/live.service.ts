@@ -183,13 +183,15 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) throw new ServiceUnavailableException({ code: 'LIVE_NOT_CONFIGURED', message: 'La transmisión en vivo aún no está activada' });
     await this.assertWatch(viewer?.id ?? null, id);
-    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true } });
+    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true, visibility: true } });
     const isHost = !!viewer && l?.hostId === viewer.id;
     if (!l || !(l.status === LiveStatus.LIVE || (isHost && l.status === LiveStatus.CREATED))) throw new NotFoundException('Este LIVE no está al aire');
     const identity = viewer?.id ?? `anon-${randomBytes(6).toString('hex')}`;
     const token = new JwtService().sign(
       { name: viewer?.username ?? 'invitado', video: { room: id, roomJoin: true, canPublish: isHost, canSubscribe: true, canPublishData: false } },
-      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: '6h', algorithm: 'HS256' },
+      // En LIVE de mejores amigos el token de quien mira dura 5 min (LiveKit lo renueva mientras siga conectado):
+      // a quien sacan de la lista no le sirve para volver a entrar.
+      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: !isHost && l.visibility === Visibility.CLOSE_FRIENDS ? '5m' : '6h', algorithm: 'HS256' },
     );
     return { url, token, canPublish: isHost };
   }
