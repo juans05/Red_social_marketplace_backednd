@@ -1,14 +1,14 @@
 import { ChatService } from './chat.module';
 
 // Base falsa mínima: ana y beto se siguen mutuamente; caro solo sigue a ana.
-function setup(opts: { blocked?: boolean } = {}) {
+function setup(opts: { blocked?: boolean; banned?: boolean } = {}) {
   const follows = [['ana', 'beto'], ['beto', 'ana'], ['caro', 'ana']];
   const sent: any[] = [];
   const conv = { id: 'c1', members: ['ana', 'beto'] };
   const prisma: any = {
     follow: { count: async (a: any) => follows.filter(([f, d]) => a.where.OR.some((o: any) => o.followerId === f && o.followedId === d)).length },
     block: { findFirst: async () => (opts.blocked ? { blockerId: 'beto' } : null) },
-    user: { findFirst: async (a: any) => ({ id: a.where.id, username: a.where.id, displayName: a.where.id, avatarUrl: null }) },
+    user: { count: async () => (opts.banned ? 0 : 1), findFirst: async (a: any) => ({ id: a.where.id, username: a.where.id, displayName: a.where.id, avatarUrl: null }) },
     conversation: {
       upsert: async (a: any) => ({ id: a.where.pairKey }),
       findFirst: async (a: any) =>
@@ -39,5 +39,6 @@ describe('ChatService', () => {
     expect(sent).toEqual([expect.objectContaining({ senderId: 'ana', body: 'hola' })]);
     const blocked = setup({ blocked: true });
     await expect(blocked.svc.send('ana', 'c1', 'hola')).rejects.toMatchObject({ status: 400 });
+    await expect(setup({ banned: true }).svc.send('ana', 'c1', 'hola')).rejects.toMatchObject({ status: 400 }); // suspendida
   });
 });

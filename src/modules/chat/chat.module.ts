@@ -28,11 +28,12 @@ export class ChatService {
   constructor(private readonly prisma: PrismaService) {}
 
   private async canWrite(a: string, b: string) {
-    const [follows, block] = await Promise.all([
+    const [follows, block, visible] = await Promise.all([
       this.prisma.follow.count({ where: { OR: [{ followerId: a, followedId: b }, { followerId: b, followedId: a }] } }),
       this.prisma.block.findFirst({ where: { kind: BlockKind.BLOCK, OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] }, select: { blockerId: true } }),
+      this.prisma.user.count({ where: { id: b, deletedAt: null, status: { notIn: HIDDEN_OWNER } } }), // cuenta suspendida o borrada: no recibe mensajes
     ]);
-    return follows === 2 && !block;
+    return follows === 2 && !block && visible === 1;
   }
 
   // Conversación existente o nueva con un amigo. La clave del par evita duplicados.
