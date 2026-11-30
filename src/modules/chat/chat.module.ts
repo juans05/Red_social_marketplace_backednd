@@ -169,10 +169,17 @@ class ChatGateway implements OnGatewayInit, OnGatewayConnection {
 
   async handleConnection(socket: Socket) {
     try {
-      const { sub } = await this.jwt.verifyAsync<{ sub: string }>(String(socket.handshake.auth?.token ?? ''));
+      const { sub, exp } = await this.jwt.verifyAsync<{ sub: string; exp: number }>(String(socket.handshake.auth?.token ?? ''));
       const ok = await this.prisma.user.count({ where: { id: sub, deletedAt: null, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } } });
       if (!ok) throw new Error('inactive');
       await socket.join(`u:${sub}`);
+      // Al vencer el token se corta: la app renueva la sesión y reconecta. Así una sesión cerrada o una
+      // cuenta suspendida deja de recibir mensajes como mucho cuando vence su token de acceso (15 min).
+      const timer = setTimeout(() => {
+        socket.emit('unauthorized');
+        socket.disconnect(true);
+      }, Math.max(0, exp * 1000 - Date.now()));
+      socket.once('disconnect', () => clearTimeout(timer));
     } catch {
       socket.emit('unauthorized');
       socket.disconnect(true);
