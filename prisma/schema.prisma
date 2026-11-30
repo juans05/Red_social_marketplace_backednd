@@ -62,6 +62,8 @@ model User {
   verificationCodes  VerificationCode[]
   following          Follow[]            @relation("Follower")
   followers          Follow[]            @relation("Followed")
+  closeFriends       CloseFriend[]       @relation("CloseFriendOwner")
+  closeFriendOf      CloseFriend[]       @relation("CloseFriendOf")
   blocking           Block[]             @relation("Blocker")
   blockedBy          Block[]             @relation("Blocked")
   videos             Video[]
@@ -147,6 +149,20 @@ model Follow {
   @@map("follows")
 }
 
+// Mejores amigos: lista privada que arma cada persona entre sus amigos (se siguen mutuamente).
+// Nadie se entera de si está o no en la lista de otro.
+model CloseFriend {
+  ownerId   String
+  friendId  String
+  createdAt DateTime @default(now())
+  owner     User     @relation("CloseFriendOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  friend    User     @relation("CloseFriendOf", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, friendId])
+  @@index([friendId])
+  @@map("close_friends")
+}
+
 enum BlockKind {
   BLOCK // no ve ni interactúa
   MUTE // solo deja de ver su contenido
@@ -196,6 +212,7 @@ enum Visibility {
   PUBLIC
   FOLLOWERS
   PRIVATE
+  CLOSE_FRIENDS // solo LIVEs: quien transmite y su lista de mejores amigos
 }
 
 model Video {

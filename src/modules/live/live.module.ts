@@ -56,9 +56,9 @@ class LiveController {
     return this.live.end(userId, id);
   }
 
-  @Get('lives/:id/chat')
-  chat(@Param('id') id: string) {
-    return this.live.chat(id);
+  @Get('lives/:id/chat') @OptionalAuth()
+  chat(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string) {
+    return this.live.chat(viewerId ?? null, id);
   }
 
   @Delete('lives/:id/chat/:messageId') @Auth()
@@ -152,6 +152,8 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
   async join(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string }) {
     const id = typeof body?.liveId === 'string' ? body.liveId.slice(0, 40) : '';
     if (!id) return { ok: false };
+    const user = await this.user(socket);
+    if (!(await this.live.canWatch(user?.id ?? null, id))) return { ok: false };
     for (const room of socket.rooms) if (room !== socket.id) socket.leave(room);
     await socket.join(id);
     socket.data.rooms = [id];

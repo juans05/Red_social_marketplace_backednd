@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { BlockKind } from '@prisma/client';
@@ -27,6 +27,23 @@ export class MeSocialController {
   @ApiOperation({ summary: 'Cuentas que bloqueé o silencié' })
   blocks(@CurrentUser('id') me: string) {
     return this.social.blocks(me);
+  }
+
+  @Get('friends')
+  @ApiOperation({ summary: 'Amigos (se siguen mutuamente) y si están en mis mejores amigos' })
+  friends(@CurrentUser('id') me: string) {
+    return this.social.friends(me);
+  }
+
+  @Put('close-friends/:id')
+  @ApiOperation({ summary: 'Agregar un amigo a mis mejores amigos (no se le avisa)' })
+  addCloseFriend(@CurrentUser('id') me: string, @Param('id') id: string) {
+    return this.social.addCloseFriend(me, id);
+  }
+
+  @Delete('close-friends/:id')
+  removeCloseFriend(@CurrentUser('id') me: string, @Param('id') id: string) {
+    return this.social.removeCloseFriend(me, id);
   }
 
   @Get('notifications')

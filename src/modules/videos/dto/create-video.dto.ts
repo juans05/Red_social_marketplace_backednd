@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Visibility } from '@prisma/client';
-import { ArrayMaxSize, Equals, IsArray, IsEnum, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, Equals, IsArray, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
 export class CreateVideoDto {
   @ApiProperty({ description: 'public_id del video subido con purpose=video' })
@@ -36,8 +36,8 @@ export class CreateVideoDto {
   @IsString()
   categoryId?: string;
 
-  @ApiPropertyOptional({ enum: Visibility, default: Visibility.PUBLIC })
+  @ApiPropertyOptional({ enum: [Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE], default: Visibility.PUBLIC })
   @IsOptional()
-  @IsEnum(Visibility)
+  @IsIn([Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE])
   visibility?: Visibility;
 }

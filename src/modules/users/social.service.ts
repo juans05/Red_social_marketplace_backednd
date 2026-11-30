@@ -20,15 +20,18 @@ export class SocialService {
       },
     });
     if (!u) throw new NotFoundException('Perfil no disponible');
-    const [videos, follow, block] = await Promise.all([
+    const [videos, follow, followsMe, block, close] = await Promise.all([
       this.prisma.video.count({ where: { ownerId: u.id, deletedAt: null, status: VideoStatus.READY, visibility: Visibility.PUBLIC } }),
       viewerId ? this.prisma.follow.findUnique({ where: { followerId_followedId: { followerId: viewerId, followedId: u.id } } }) : null,
+      viewerId ? this.prisma.follow.findUnique({ where: { followerId_followedId: { followerId: u.id, followedId: viewerId } } }) : null,
       viewerId ? this.prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: viewerId, blockedId: u.id } } }) : null,
+      viewerId ? this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: viewerId, friendId: u.id } } }) : null,
     ]);
     const { _count, ...rest } = u;
     return {
       ...rest, followers: _count.followers, following: _count.following, videos,
-      isMe: viewerId === u.id, isFollowing: !!follow, blockedAs: block?.kind ?? null,
+      isMe: viewerId === u.id, isFollowing: !!follow, followsMe: !!followsMe, isFriend: !!follow && !!followsMe,
+      isCloseFriend: !!close, blockedAs: block?.kind ?? null,
     };
   }
 
@@ -54,8 +57,39 @@ export class SocialService {
   }
 
   async unfollow(followerId: string, followedId: string) {
-    await this.prisma.follow.deleteMany({ where: { followerId, followedId } });
+    await this.prisma.$transaction([
+      this.prisma.follow.deleteMany({ where: { followerId, followedId } }),
+      this.prisma.closeFriend.deleteMany({ where: { OR: [{ ownerId: followerId, friendId: followedId }, { ownerId: followedId, friendId: followerId }] } }),
+    ]);
     return { following: false };
+  }
+
+  // Amigos = se siguen mutuamente. Con la marca de si están en mi lista de mejores amigos.
+  async friends(me: string) {
+    const [rows, close] = await Promise.all([
+      this.prisma.follow.findMany({
+        where: { followerId: me, followed: { deletedAt: null, status: { notIn: HIDDEN_OWNER }, following: { some: { followedId: me } } } },
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        select: { followed: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+      }),
+      this.prisma.closeFriend.findMany({ where: { ownerId: me }, select: { friendId: true } }),
+    ]);
+    const set = new Set(close.map((c) => c.friendId));
+    return rows.map((r) => ({ ...r.followed, isCloseFriend: set.has(r.followed.id) }));
+  }
+
+  async addCloseFriend(me: string, id: string) {
+    await this.target(me, id);
+    const mutual = await this.prisma.follow.count({ where: { OR: [{ followerId: me, followedId: id }, { followerId: id, followedId: me }] } });
+    if (mutual < 2) throw new BadRequestException({ code: 'NOT_FRIENDS', message: 'Solo puedes agregar a amigos: personas que se siguen mutuamente' });
+    await this.prisma.closeFriend.createMany({ data: [{ ownerId: me, friendId: id }], skipDuplicates: true });
+    return { isCloseFriend: true };
+  }
+
+  async removeCloseFriend(me: string, id: string) {
+    await this.prisma.closeFriend.deleteMany({ where: { ownerId: me, friendId: id } });
+    return { isCloseFriend: false };
   }
 
   // BLOCK: ninguno ve al otro y se rompen los follows en ambos sentidos. MUTE: solo deja de aparecer en mis feeds.
@@ -68,7 +102,10 @@ export class SocialService {
         update: { kind },
       }),
       ...(kind === BlockKind.BLOCK
-        ? [this.prisma.follow.deleteMany({ where: { OR: [{ followerId: blockerId, followedId: blockedId }, { followerId: blockedId, followedId: blockerId }] } })]
+        ? [
+            this.prisma.follow.deleteMany({ where: { OR: [{ followerId: blockerId, followedId: blockedId }, { followerId: blockedId, followedId: blockerId }] } }),
+            this.prisma.closeFriend.deleteMany({ where: { OR: [{ ownerId: blockerId, friendId: blockedId }, { ownerId: blockedId, friendId: blockerId }] } }),
+          ]
         : []),
     ]);
     return { blockedAs: kind };

@@ -90,14 +90,32 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       }
       storeId = store.id;
     }
+    const visibility = dto.visibility ?? Visibility.PUBLIC;
+    if (visibility === Visibility.CLOSE_FRIENDS && dto.mode === LiveMode.COMMERCE) {
+      throw new BadRequestException({ code: 'COMMERCE_IS_PUBLIC', message: 'Los LIVE de venta son para todos. Para mejores amigos usa un LIVE social' });
+    }
     return this.prisma.liveSession.create({
-      data: { hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, status: LiveStatus.CREATED, provider: 'livekit' },
-      select: { id: true, mode: true, status: true, title: true },
+      data: { hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit' },
+      select: { id: true, mode: true, status: true, title: true, visibility: true },
     });
   }
 
+  // Un LIVE de mejores amigos solo lo ven quien transmite y su lista; para los demás "no existe".
+  async canWatch(viewerId: string | null, id: string) {
+    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, visibility: true } });
+    if (!l) return false;
+    if (l.visibility !== Visibility.CLOSE_FRIENDS) return true;
+    if (!viewerId) return false;
+    if (viewerId === l.hostId) return true;
+    return !!(await this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: l.hostId, friendId: viewerId } }, select: { ownerId: true } }));
+  }
+
+  private async assertWatch(viewerId: string | null, id: string) {
+    if (!(await this.canWatch(viewerId, id))) throw new NotFoundException('LIVE no encontrado');
+  }
+
   private async hostLive(hostId: string, id: string) {
-    const l = await this.prisma.liveSession.findFirst({ where: { id, hostId }, select: { id: true, status: true, mode: true, storeId: true, startedAt: true, title: true } });
+    const l = await this.prisma.liveSession.findFirst({ where: { id, hostId }, select: { id: true, status: true, mode: true, storeId: true, startedAt: true, title: true, visibility: true } });
     if (!l) throw new NotFoundException('LIVE no encontrado');
     return l;
   }
@@ -117,9 +135,13 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       if (!count) throw new ConflictException('Este LIVE ya empezó');
     });
     // ponytail: avisa a los primeros 1000 seguidores en la misma petición. Pasar a la outbox cuando haya creadores con más.
-    const followers = await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 });
-    if (followers.length) {
-      await this.prisma.notification.createMany({ data: followers.map((f) => ({ userId: f.followerId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, title: l.title } })) });
+    // De mejores amigos: se avisa solo a la lista.
+    const to = l.visibility === Visibility.CLOSE_FRIENDS
+      ? (await this.prisma.closeFriend.findMany({ where: { ownerId: hostId }, select: { friendId: true }, take: 1000 })).map((c) => c.friendId)
+      : (await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 })).map((f) => f.followerId);
+    if (to.length) {
+      const closeFriends = l.visibility === Visibility.CLOSE_FRIENDS;
+      await this.prisma.notification.createMany({ data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, title: l.title, closeFriends } })) });
     }
     return this.detail(hostId, id);
   }
@@ -159,6 +181,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const key = this.config.get<string>('LIVEKIT_API_KEY');
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) throw new ServiceUnavailableException({ code: 'LIVE_NOT_CONFIGURED', message: 'La transmisión en vivo aún no está activada' });
+    await this.assertWatch(viewer?.id ?? null, id);
     const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true } });
     const isHost = !!viewer && l?.hostId === viewer.id;
     if (!l || !(l.status === LiveStatus.LIVE || (isHost && l.status === LiveStatus.CREATED))) throw new NotFoundException('Este LIVE no está al aire');
@@ -175,13 +198,17 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async list(viewerId: string | null, mode?: LiveMode) {
     const lives = await this.prisma.liveSession.findMany({
       where: {
-        status: LiveStatus.LIVE, visibility: Visibility.PUBLIC, ...(mode && { mode }),
+        status: LiveStatus.LIVE, ...(mode && { mode }),
+        OR: [
+          { visibility: Visibility.PUBLIC },
+          ...(viewerId ? [{ visibility: Visibility.CLOSE_FRIENDS, OR: [{ hostId: viewerId }, { host: { closeFriends: { some: { friendId: viewerId } } } }] }] : []),
+        ],
         host: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }) },
       },
       orderBy: { startedAt: 'desc' },
       take: 50,
       select: {
-        id: true, title: true, mode: true, startedAt: true, thumbnailUrl: true, host: { select: USER_CARD },
+        id: true, title: true, mode: true, visibility: true, startedAt: true, thumbnailUrl: true, host: { select: USER_CARD },
         store: { select: { id: true, name: true, slug: true } },
         products: { where: { pinnedAt: { not: null } }, select: { product: { select: PRODUCT_CARD } } },
       },
@@ -190,11 +217,12 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   async detail(viewerId: string | null, id: string) {
+    await this.assertWatch(viewerId, id);
     const now = new Date();
     const l = await this.prisma.liveSession.findFirst({
       where: { id, host: { status: { notIn: HIDDEN_OWNER } } },
       select: {
-        id: true, title: true, description: true, mode: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD },
+        id: true, title: true, description: true, mode: true, visibility: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD },
         store: { select: { id: true, name: true, slug: true, whatsappNumber: true } },
         products: { where: { pinnedAt: { not: null } }, select: { product: { select: PRODUCT_CARD } } },
         offers: { where: { endsAt: { gt: now } }, take: 1, orderBy: { createdAt: 'desc' }, select: { id: true, percent: true, units: true, unitsLeft: true, endsAt: true, product: { select: PRODUCT_CARD } } },
@@ -215,7 +243,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async chat(id: string) {
+  async chat(viewerId: string | null, id: string) {
+    await this.assertWatch(viewerId, id);
     const rows = await this.prisma.chatMessage.findMany({
       where: { liveSessionId: id, status: ChatMessageStatus.VISIBLE }, orderBy: { createdAt: 'desc' }, take: 50,
       select: { id: true, body: true, createdAt: true, user: { select: USER_CARD } },
@@ -271,7 +300,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const l = await this.prisma.liveSession.findFirst({
       where: { id, status: LiveStatus.LIVE, host: { blocking: { none: { blockedId: user.id } } } }, select: { id: true },
     });
-    if (!l) return null;
+    if (!l || !(await this.canWatch(user.id, id))) return null;
     const m = await this.prisma.chatMessage.create({
       data: { liveSessionId: id, userId: user.id, body: text },
       select: { id: true, body: true, createdAt: true, user: { select: USER_CARD } },

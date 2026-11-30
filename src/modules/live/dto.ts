@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { LiveMode } from '@prisma/client';
+import { LiveMode, Visibility } from '@prisma/client';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
 
 export class CreateLiveDto {
@@ -7,6 +7,8 @@ export class CreateLiveDto {
   @ApiProperty({ enum: LiveMode, description: 'SOCIAL: gratis, sin venta. COMMERCE: tienda aprobada y minutos' })
   @IsIn(Object.values(LiveMode)) mode: LiveMode;
   @IsOptional() @IsString() @MaxLength(300) description?: string;
+  @ApiProperty({ enum: [Visibility.PUBLIC, Visibility.CLOSE_FRIENDS], required: false, description: 'CLOSE_FRIENDS: solo tu lista de mejores amigos (solo LIVE social)' })
+  @IsOptional() @IsIn([Visibility.PUBLIC, Visibility.CLOSE_FRIENDS]) visibility?: Visibility;
 }
 
 export class LiveQuery {

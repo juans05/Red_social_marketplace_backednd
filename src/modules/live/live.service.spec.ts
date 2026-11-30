@@ -46,3 +46,32 @@ describe('LiveService.resolveGame', () => {
     expect(emitted).toEqual([['game_result', expect.objectContaining({ correctIndex: 2, winners: 1 })]]);
   });
 });
+
+describe('LiveService: LIVE de mejores amigos', () => {
+  const prisma = {
+    liveSession: { findUnique: async () => ({ hostId: 'host', status: LiveStatus.LIVE, visibility: 'CLOSE_FRIENDS' }) },
+    closeFriend: { findUnique: async (a: any) => (a.where.ownerId_friendId.friendId === 'amiga' ? { ownerId: 'host' } : null) },
+  };
+  const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+
+  it('only the host and their list can watch; others and anonymous get 404', async () => {
+    expect(await svc.canWatch('host', 'l1')).toBe(true);
+    expect(await svc.canWatch('amiga', 'l1')).toBe(true);
+    expect(await svc.canWatch('otro', 'l1')).toBe(false);
+    expect(await svc.canWatch(null, 'l1')).toBe(false);
+    await expect(svc.token(null, 'l1')).rejects.toMatchObject({ status: 404 });
+    await expect(svc.token({ id: 'otro', username: 'x' } as any, 'l1')).rejects.toMatchObject({ status: 404 });
+    await expect(svc.token({ id: 'amiga', username: 'y' } as any, 'l1')).resolves.toMatchObject({ canPublish: false });
+  });
+
+  it('a commerce LIVE cannot be limited to close friends', async () => {
+    const p = {
+      liveSession: { findFirst: async () => null },
+      store: { findUnique: async () => ({ id: 's1', status: 'ACTIVE', verificationStatus: 'APPROVED' }) },
+      creditLedger: { aggregate: async () => ({ _sum: { secondsDelta: 3600 } }) },
+    };
+    const s = new LiveService(p as any, config({}) as any, {} as any);
+    await expect(s.create({ id: 'host', emailVerifiedAt: new Date() } as any, { title: 'Feria', mode: 'COMMERCE', visibility: 'CLOSE_FRIENDS' } as any))
+      .rejects.toMatchObject({ status: 400 });
+  });
+});
