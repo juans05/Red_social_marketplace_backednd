@@ -1,10 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { OrderStatus, PaymentMethod, ProductStatus, VerificationStatus } from '@prisma/client';
+import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, VerificationStatus } from '@prisma/client';
+import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min,
+  ArrayMaxSize, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 
 const PHONE = /^\+?\d{9,15}$/; // celular peruano (9 dígitos) o con código de país
+const FEE = /^\d{1,4}(\.\d{1,2})?$/; // soles; "0" = gratis
 
 export class StoreDto {
   @IsString() @Length(2, 60) name: string;
@@ -14,6 +16,10 @@ export class StoreDto {
   @ApiPropertyOptional({ description: 'Celular donde la tienda recibe Yape (el pago va directo a la tienda)' })
   @IsOptional() @Matches(PHONE, { message: 'Número de Yape inválido' }) yapeNumber?: string;
   @IsOptional() @Matches(PHONE, { message: 'Número de Plin inválido' }) plinNumber?: string;
+  @IsOptional() @IsString() @MaxLength(200) pickupAddress?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Costo de delivery inválido' }) deliveryFee?: string | null;
+  @IsOptional() @IsString() @MaxLength(120) deliveryArea?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Costo de envío inválido' }) shippingFee?: string | null;
 }
 
 export class ProductDto {
@@ -46,6 +52,40 @@ export class HoldDto {
   @IsOptional() @IsString() @MaxLength(40) liveSessionId?: string;
 }
 
+export class AddressDto {
+  @IsString() @Length(2, 80) name: string;
+  @Matches(PHONE, { message: 'Celular inválido' }) phone: string;
+  @IsString() @Length(5, 200) line: string;
+  @IsString() @Length(2, 80) district: string;
+  @IsString() @Length(2, 80) city: string;
+  @IsOptional() @IsString() @MaxLength(200) reference?: string;
+}
+
+export class DeliveryDto {
+  @IsIn(Object.values(DeliveryMethod)) method: DeliveryMethod;
+  @ValidateIf((o) => o.method !== DeliveryMethod.PICKUP)
+  @IsDefined({ message: 'Agrega la dirección de entrega' })
+  @ValidateNested()
+  @Type(() => AddressDto)
+  address?: AddressDto;
+}
+
+export class OrderStatusDto {
+  @IsIn([OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.FULFILLED]) status: OrderStatus;
+  @IsOptional() @IsString() @MaxLength(80) trackingCode?: string;
+}
+
+export class ReviewDto {
+  @IsString() @MaxLength(40) orderItemId: string;
+  @IsInt() @Min(1) @Max(5) rating: number;
+  @IsOptional() @IsString() @MaxLength(500) comment?: string;
+}
+
+export class CatalogQuery {
+  @IsOptional() @IsString() @MaxLength(50) q?: string;
+  @IsOptional() @IsString() @MaxLength(40) cursor?: string;
+}
+
 export class CheckoutDto {
   @IsString() @MaxLength(40) storeId: string;
   @ApiProperty({ enum: [PaymentMethod.YAPE, PaymentMethod.PLIN] })
@@ -53,6 +93,8 @@ export class CheckoutDto {
   @ApiProperty({ description: 'Clave única por intento de pago (doble toque = mismo pedido)' })
   @Matches(/^[\w-]{16,64}$/) idempotencyKey: string;
   @IsOptional() @IsString() @MaxLength(300) note?: string;
+  @ApiPropertyOptional({ description: 'Obligatorio si la tienda ofrece alguna forma de entrega' })
+  @IsOptional() @ValidateNested() @Type(() => DeliveryDto) delivery?: DeliveryDto;
 }
 
 export class ReceiptDto {

@@ -6,8 +6,8 @@ import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
-import { CheckoutDto, HoldDto, ProductDto, ReceiptDto, StoreDto, UpdateProductDto } from './dto';
-import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, discounted, orderTotals } from './pricing';
+import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDto, UpdateProductDto } from './dto';
+import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, canAdvance, deliveryCharge, discounted, orderTotals } from './pricing';
 
 type Tx = Prisma.TransactionClient;
 
@@ -17,13 +17,21 @@ const PRODUCT_SELECT = {
 } satisfies Prisma.ProductSelect;
 const STORE_PUBLIC = {
   id: true, name: true, slug: true, description: true, logoUrl: true, verificationStatus: true, whatsappNumber: true,
+  deliveryFee: true, deliveryArea: true, shippingFee: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.StoreSelect;
+const DELIVERY = { pickupAddress: true, deliveryFee: true, deliveryArea: true, shippingFee: true } satisfies Prisma.StoreSelect;
+const CATALOG_PAGE = 20;
 const ORDER_SELECT = {
   id: true, status: true, paymentMethod: true, currency: true, subtotal: true, discount: true, total: true, buyerNote: true,
-  reservationExpiresAt: true, createdAt: true, liveSessionId: true,
-  items: { select: { id: true, productId: true, titleSnapshot: true, option: true, unitPrice: true, quantity: true, lineTotal: true, product: { select: { images: true } } } },
-  store: { select: { id: true, name: true, slug: true, whatsappNumber: true, yapeNumber: true, plinNumber: true, ownerId: true } },
+  reservationExpiresAt: true, createdAt: true, liveSessionId: true, deliveryMethod: true, shippingFee: true, shippingAddress: true, trackingCode: true,
+  items: {
+    select: {
+      id: true, productId: true, titleSnapshot: true, option: true, unitPrice: true, quantity: true, lineTotal: true,
+      product: { select: { images: true } }, review: { select: { rating: true, comment: true } },
+    },
+  },
+  store: { select: { id: true, name: true, slug: true, whatsappNumber: true, yapeNumber: true, plinNumber: true, ownerId: true, pickupAddress: true } },
   buyer: { select: { id: true, username: true, displayName: true } },
   paymentAttempts: { select: { id: true, status: true, evidenceUrl: true, externalReference: true, createdAt: true }, orderBy: { createdAt: 'desc' } },
 } satisfies Prisma.OrderSelect;
@@ -54,7 +62,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   // ---------- Tienda ----------
 
   myStore(userId: string) {
-    return this.prisma.store.findUnique({ where: { ownerId: userId }, select: { ...STORE_PUBLIC, yapeNumber: true, plinNumber: true, status: true } });
+    return this.prisma.store.findUnique({ where: { ownerId: userId }, select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true } });
   }
 
   // Abrir tienda convierte la cuenta en vendedora. La verificación (para vender en LIVE) la aprueba el equipo.
@@ -65,7 +73,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         where: { ownerId: user.id },
         create: { ...dto, ownerId: user.id, slug: `${slugify(dto.name)}-${randomBytes(3).toString('hex')}` },
         update: dto,
-        select: { ...STORE_PUBLIC, yapeNumber: true, plinNumber: true, status: true },
+        select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true },
       });
       if (!user.roles.includes(UserRole.SELLER)) await tx.user.update({ where: { id: user.id }, data: { roles: { push: UserRole.SELLER } } });
       return store;
@@ -75,8 +83,65 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async store(slugOrId: string) {
     const store = await this.prisma.store.findFirst({ where: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE }, select: STORE_PUBLIC });
     if (!store) throw new NotFoundException('Tienda no disponible');
-    const products = await this.prisma.product.findMany({ where: { storeId: store.id, status: ProductStatus.ACTIVE }, orderBy: { createdAt: 'desc' }, select: PRODUCT_SELECT });
-    return { ...store, products };
+    const [products, rating] = await Promise.all([
+      this.prisma.product.findMany({ where: { storeId: store.id, status: ProductStatus.ACTIVE }, orderBy: { createdAt: 'desc' }, select: PRODUCT_SELECT }),
+      this.prisma.review.aggregate({ where: { storeId: store.id }, _avg: { rating: true }, _count: true }),
+    ]);
+    const ratings = await this.productRatings(products.map((p) => p.id));
+    return { ...store, rating: { average: rating._avg.rating, count: rating._count }, products: products.map((p) => ({ ...p, rating: ratings.get(p.id) ?? null })) };
+  }
+
+  // Catálogo de todas las tiendas: lo nuevo primero, solo con stock.
+  async catalog(q?: string, cursor?: string) {
+    const rows = await this.prisma.product.findMany({
+      where: {
+        status: ProductStatus.ACTIVE, stock: { gt: 0 }, store: { status: StoreStatus.ACTIVE },
+        ...(q && { OR: [{ title: { contains: q, mode: 'insensitive' } }, { description: { contains: q, mode: 'insensitive' } }] }),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: CATALOG_PAGE + 1,
+      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
+      select: { ...PRODUCT_SELECT, store: { select: { id: true, name: true, slug: true } } },
+    });
+    const items = rows.slice(0, CATALOG_PAGE);
+    const ratings = await this.productRatings(items.map((p) => p.id));
+    return { items: items.map((p) => ({ ...p, rating: ratings.get(p.id) ?? null })), nextCursor: rows.length > CATALOG_PAGE ? items.at(-1)!.id : null };
+  }
+
+  private async productRatings(ids: string[]) {
+    if (!ids.length) return new Map<string, { average: number; count: number }>();
+    const rows = await this.prisma.review.groupBy({ by: ['productId'], where: { productId: { in: ids } }, _avg: { rating: true }, _count: true });
+    return new Map(rows.map((r) => [r.productId, { average: r._avg.rating ?? 0, count: r._count }]));
+  }
+
+  async storeReviews(slugOrId: string) {
+    return this.prisma.review.findMany({
+      where: { store: { OR: [{ slug: slugOrId }, { id: slugOrId }] } },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      select: {
+        id: true, rating: true, comment: true, createdAt: true,
+        product: { select: { id: true, title: true } }, buyer: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+      },
+    });
+  }
+
+  // Solo quien compró y recibió el producto puede reseñarlo, una vez.
+  async review(userId: string, dto: ReviewDto) {
+    const item = await this.prisma.orderItem.findFirst({
+      where: { id: dto.orderItemId, order: { buyerId: userId, status: OrderStatus.FULFILLED } },
+      select: { id: true, productId: true, order: { select: { storeId: true } } },
+    });
+    if (!item) throw new NotFoundException('Solo puedes reseñar productos de pedidos entregados');
+    try {
+      return await this.prisma.review.create({
+        data: { orderItemId: item.id, productId: item.productId, storeId: item.order.storeId, buyerId: userId, rating: dto.rating, comment: dto.comment?.trim() || null },
+        select: { id: true, rating: true, comment: true, createdAt: true },
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Ya reseñaste este producto');
+      throw e;
+    }
   }
 
   async setVerification(actorId: string, storeId: string, status: VerificationStatus, reason: string, ip: string) {
@@ -186,7 +251,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true, option: true, unitPrice: true, offerId: true, expiresAt: true,
         product: { select: { id: true, title: true, images: true, currency: true, price: true } },
-        store: { select: { id: true, name: true, slug: true, yapeNumber: true, plinNumber: true, whatsappNumber: true } },
+        store: { select: { id: true, name: true, slug: true, yapeNumber: true, plinNumber: true, whatsappNumber: true, ...DELIVERY } },
       },
     });
     const coupons = await this.prisma.coupon.findMany({ where: { userId, usedAt: null, expiresAt: { gt: now } }, orderBy: { percent: 'desc' }, select: { id: true, storeId: true, percent: true, expiresAt: true } });
@@ -224,8 +289,12 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async checkout(userId: string, dto: CheckoutDto) {
     const existing = await this.prisma.order.findUnique({ where: { buyerId_idempotencyKey: { buyerId: userId, idempotencyKey: dto.idempotencyKey } }, select: ORDER_SELECT });
     if (existing) return existing;
-    const store = await this.prisma.store.findFirst({ where: { id: dto.storeId, status: StoreStatus.ACTIVE }, select: { id: true, yapeNumber: true, plinNumber: true, ownerId: true } });
+    const store = await this.prisma.store.findFirst({
+      where: { id: dto.storeId, status: StoreStatus.ACTIVE },
+      select: { id: true, yapeNumber: true, plinNumber: true, ownerId: true, pickupAddress: true, deliveryFee: true, shippingFee: true },
+    });
     if (!store) throw new NotFoundException('Tienda no disponible');
+    const fee = deliveryCharge(store, dto.delivery?.method);
     if ((dto.method === PaymentMethod.YAPE && !store.yapeNumber) || (dto.method === PaymentMethod.PLIN && !store.plinNumber)) {
       throw new BadRequestException({ code: 'METHOD_UNAVAILABLE', message: 'Esta tienda no recibe pagos por ese medio' });
     }
@@ -243,7 +312,9 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const o = await tx.order.create({
         data: {
           buyerId: userId, storeId: store.id, paymentMethod: dto.method, currency: holds[0].product.currency,
-          subtotal: t.subtotal, discount: t.discount, total: t.total, buyerNote: dto.note, idempotencyKey: dto.idempotencyKey,
+          subtotal: t.subtotal, discount: t.discount, total: t.total.add(fee), buyerNote: dto.note, idempotencyKey: dto.idempotencyKey,
+          deliveryMethod: dto.delivery?.method, shippingFee: fee,
+          ...(dto.delivery?.address && dto.delivery.method !== 'PICKUP' && { shippingAddress: { ...dto.delivery.address } }),
           liveSessionId: holds.find((h) => h.liveSessionId)?.liveSessionId, reservationExpiresAt: new Date(now.getTime() + PAY_MINUTES * 60_000),
           items: { create: holds.map((h) => ({ productId: h.productId, titleSnapshot: h.product.title, option: h.option, unitPrice: h.unitPrice, quantity: 1, lineTotal: h.unitPrice })) },
         },
@@ -319,13 +390,22 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return this.order(userId, orderId);
   }
 
-  // Entregado o enviado (se coordina por WhatsApp con la tienda).
-  async fulfill(userId: string, orderId: string) {
-    const { count } = await this.prisma.order.updateMany({ where: { id: orderId, store: { ownerId: userId }, status: OrderStatus.PAID }, data: { status: OrderStatus.FULFILLED } });
-    if (!count) throw new ConflictException('Solo se entregan pedidos pagados');
-    const o = await this.order(userId, orderId);
-    await this.notify(o.buyer.id, { orderId, status: OrderStatus.FULFILLED });
-    return o;
+  // La tienda avanza el pedido pagado: preparando → enviado / listo para recoger → entregado.
+  async setStatus(userId: string, orderId: string, dto: OrderStatusDto) {
+    const o = await this.prisma.order.findFirst({ where: { id: orderId, store: { ownerId: userId } }, select: { status: true, buyerId: true } });
+    if (!o) throw new NotFoundException('Pedido no encontrado');
+    if (!canAdvance(o.status, dto.status)) throw new ConflictException('El pedido debe estar pagado y solo avanza hacia adelante');
+    const { count } = await this.prisma.order.updateMany({
+      where: { id: orderId, status: o.status },
+      data: { status: dto.status, ...(dto.trackingCode?.trim() && { trackingCode: dto.trackingCode.trim() }) },
+    });
+    if (!count) throw new ConflictException('El pedido cambió, vuelve a cargarlo');
+    await this.notify(o.buyerId, { orderId, status: dto.status });
+    return this.order(userId, orderId);
+  }
+
+  fulfill(userId: string, orderId: string) {
+    return this.setStatus(userId, orderId, { status: OrderStatus.FULFILLED });
   }
 
   // Cancela antes del pago (comprador o tienda): el stock vuelve y el cupón queda libre si sigue vigente.

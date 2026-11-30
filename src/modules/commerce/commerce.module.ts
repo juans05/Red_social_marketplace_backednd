@@ -8,7 +8,7 @@ import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommerceService } from './commerce.service';
 import {
-  CheckoutDto, HoldDto, OrdersQuery, ProductDto, ReceiptDto, ReviewPaymentDto, StoreDto, UpdateProductDto, VerificationDto,
+  CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDto, UpdateProductDto, VerificationDto,
 } from './dto';
 
 @ApiTags('Tiendas')
@@ -30,6 +30,17 @@ class StoresController {
   @Get('stores/:slug')
   store(@Param('slug') slug: string) {
     return this.commerce.store(slug);
+  }
+
+  @Get('stores/:slug/reviews')
+  storeReviews(@Param('slug') slug: string) {
+    return this.commerce.storeReviews(slug);
+  }
+
+  @Get('products')
+  @ApiOperation({ summary: 'Catálogo de todas las tiendas (con stock), con búsqueda' })
+  catalog(@Query() q: CatalogQuery) {
+    return this.commerce.catalog(q.q?.trim() || undefined, q.cursor);
   }
 
   @Get('products/mine') @Auth()
@@ -115,6 +126,19 @@ class OrdersController {
   @Post('orders/:id/fulfill') @HttpCode(200)
   fulfill(@CurrentUser('id') userId: string, @Param('id') id: string) {
     return this.commerce.fulfill(userId, id);
+  }
+
+  @Post('orders/:id/status') @HttpCode(200)
+  @ApiOperation({ summary: 'La tienda avanza el pedido: preparando, enviado o listo para recoger, entregado' })
+  setStatus(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: OrderStatusDto) {
+    return this.commerce.setStatus(userId, id, dto);
+  }
+
+  @Post('reviews')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Reseñar un producto de un pedido entregado (1 a 5 estrellas)' })
+  addReview(@CurrentUser('id') userId: string, @Body() dto: ReviewDto) {
+    return this.commerce.review(userId, dto);
   }
 
   @Post('orders/:id/cancel') @HttpCode(200)

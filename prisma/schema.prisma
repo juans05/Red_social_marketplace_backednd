@@ -73,6 +73,7 @@ model User {
   store              Store?
   cartItems          CartItem[]
   orders             Order[]
+  reviews            Review[]
   packagePurchases   PackagePurchase[]
   creditLedger       CreditLedger[]
   creditReservations CreditReservation[]
@@ -445,6 +446,11 @@ model Store {
   yapeNumber          String?
   plinNumber          String?
   externalCheckoutUrl String?
+  // Entrega. null = no ofrece esa opción. Sin ninguna, se coordina por WhatsApp.
+  pickupAddress       String?            @db.VarChar(200) // recojo en tienda (se muestra solo a quien compra)
+  deliveryFee         Decimal?           @db.Decimal(10, 2) // delivery en su zona
+  deliveryArea        String?            @db.VarChar(120) // p. ej. "Lima Metropolitana"
+  shippingFee         Decimal?           @db.Decimal(10, 2) // envío a provincia (Olva, Shalom…)
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
@@ -453,6 +459,7 @@ model Store {
   orders   Order[]
   holds    Hold[]
   coupons  Coupon[]
+  reviews  Review[]
 
   @@map("stores")
 }
@@ -482,6 +489,7 @@ model Product {
   liveProducts LiveProduct[]
   cartItems    CartItem[]
   orderItems   OrderItem[]
+  reviews      Review[]
   holds        Hold[]
   offers       LiveOffer[]
 
@@ -511,6 +519,7 @@ enum OrderStatus {
   PAYMENT_UNDER_REVIEW
   PAID
   PROCESSING
+  SHIPPED // enviado o listo para recoger
   FULFILLED
   CANCELLED
   REFUNDED
@@ -525,21 +534,25 @@ enum PaymentMethod {
 
 // El stock se descuenta al crear el pedido (misma transacción) y vuelve si expira la reserva o se cancela.
 model Order {
-  id                   String        @id @default(cuid())
+  id                   String          @id @default(cuid())
   buyerId              String
   storeId              String // MVP: un pedido = una tienda (ADR-012)
   liveSessionId        String? // atribución al LIVE donde se compró
-  status               OrderStatus   @default(PENDING_PAYMENT)
+  status               OrderStatus     @default(PENDING_PAYMENT)
   paymentMethod        PaymentMethod
-  currency             String        @db.Char(3)
-  subtotal             Decimal       @db.Decimal(12, 2)
-  discount             Decimal       @default(0) @db.Decimal(12, 2) // cupón ganado en un LIVE; lo asume la tienda
-  total                Decimal       @db.Decimal(12, 2)
+  currency             String          @db.Char(3)
+  subtotal             Decimal         @db.Decimal(12, 2)
+  discount             Decimal         @default(0) @db.Decimal(12, 2) // cupón ganado en un LIVE; lo asume la tienda
+  total                Decimal         @db.Decimal(12, 2)
   buyerNote            String?
+  deliveryMethod       DeliveryMethod?
+  shippingFee          Decimal         @default(0) @db.Decimal(12, 2) // incluido en total
+  shippingAddress      Json? // nombre, celular, dirección, distrito, ciudad, referencia
+  trackingCode         String?         @db.VarChar(80)
   idempotencyKey       String
   reservationExpiresAt DateTime?
-  createdAt            DateTime      @default(now())
-  updatedAt            DateTime      @updatedAt
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
 
   buyer           User             @relation(fields: [buyerId], references: [id])
   store           Store            @relation(fields: [storeId], references: [id])
@@ -567,9 +580,36 @@ model OrderItem {
   lineTotal     Decimal @db.Decimal(12, 2)
   order         Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product       Product @relation(fields: [productId], references: [id])
+  review        Review?
 
   @@index([orderId])
   @@map("order_items")
+}
+
+enum DeliveryMethod {
+  PICKUP
+  DELIVERY
+  SHIPPING
+}
+
+// Reseña de un producto comprado y entregado (una por producto del pedido). La reputación de la tienda es su promedio.
+model Review {
+  id          String    @id @default(cuid())
+  orderItemId String    @unique
+  productId   String
+  storeId     String
+  buyerId     String
+  rating      Int // 1 a 5 (CHECK en la migración)
+  comment     String?   @db.VarChar(500)
+  createdAt   DateTime  @default(now())
+  orderItem   OrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  product     Product   @relation(fields: [productId], references: [id])
+  store       Store     @relation(fields: [storeId], references: [id])
+  buyer       User      @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, createdAt])
+  @@index([productId])
+  @@map("reviews")
 }
 
 enum PaymentAttemptStatus {
