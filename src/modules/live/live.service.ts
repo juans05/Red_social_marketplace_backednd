@@ -56,6 +56,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async sweep(now = new Date()) {
     const games = await this.prisma.liveGame.findMany({ where: { resolvedAt: null, endsAt: { lt: now } }, select: { id: true } });
     for (const g of games) await this.resolveGame(g.id);
+    await this.enforceCloseFriends();
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
       select: { reservedSeconds: true, liveSession: { select: { id: true, hostId: true, startedAt: true } } },
@@ -427,6 +428,45 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     ]);
     this.emit(id, 'stock', { productId: dto.productId, stock: p?.stock ?? 0, ...(offer && { offerUnitsLeft: offer.unitsLeft }) });
     return h;
+  }
+
+  // Quien sale de la lista de mejores amigos (o deja de seguir, o es bloqueado) pierde el acceso aunque ya estuviera
+  // dentro: se le saca de la sala del chat y del video. Corre en el barrido, así que tarda como máximo 15 s.
+  async enforceCloseFriends() {
+    const lives = await this.prisma.liveSession.findMany({ where: { status: LiveStatus.LIVE, visibility: Visibility.CLOSE_FRIENDS }, select: { id: true, hostId: true } });
+    for (const l of lives) {
+      const list = await this.prisma.closeFriend.findMany({ where: { ownerId: l.hostId }, select: { friendId: true } });
+      const allowed = new Set([l.hostId, ...list.map((c) => c.friendId)]);
+      for (const s of (await this.server?.in(l.id).fetchSockets()) ?? []) {
+        const uid = (s.data.user as { id: string } | null | undefined)?.id;
+        if (uid && allowed.has(uid)) continue;
+        s.emit('ended', { reason: 'Ya no tienes acceso a este LIVE' });
+        s.leave(l.id);
+      }
+      const r = await this.livekit<{ participants?: { identity: string }[] }>('ListParticipants', { room: l.id });
+      for (const { identity } of r?.participants ?? []) {
+        if (!allowed.has(identity)) await this.livekit('RemoveParticipant', { room: l.id, identity });
+      }
+    }
+  }
+
+  // API de administración de LiveKit (Twirp). Sin claves configuradas no hace nada.
+  private async livekit<T>(method: string, body: { room: string; identity?: string }): Promise<T | null> {
+    const url = this.config.get<string>('LIVEKIT_URL');
+    const key = this.config.get<string>('LIVEKIT_API_KEY');
+    const secret = this.config.get<string>('LIVEKIT_API_SECRET');
+    if (!url || !key || !secret) return null;
+    const token = new JwtService().sign({ video: { room: body.room, roomAdmin: true } }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
+    try {
+      const res = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.RoomService/${method}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(`LiveKit ${method}: ${res.status}`);
+      return (await res.json()) as T;
+    } catch (e) {
+      this.log.warn(e instanceof Error ? e.message : e);
+      return null;
+    }
   }
 
   async updatePeak(id: string) {

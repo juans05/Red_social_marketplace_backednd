@@ -75,3 +75,18 @@ describe('LiveService: LIVE de mejores amigos', () => {
       .rejects.toMatchObject({ status: 400 });
   });
 });
+
+describe('LiveService.enforceCloseFriends', () => {
+  it('removes from the room anyone who is no longer on the host list', async () => {
+    const prisma = {
+      liveSession: { findMany: async () => [{ id: 'l1', hostId: 'host' }] },
+      closeFriend: { findMany: async () => [{ friendId: 'amiga' }] },
+    };
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const kicked: (string | null)[] = [];
+    const sock = (id: string | null) => ({ data: { user: id && { id } }, emit: () => undefined, leave: () => kicked.push(id) });
+    svc.server = { in: () => ({ fetchSockets: async () => [sock('host'), sock('amiga'), sock('examigo'), sock(null)] }) } as any;
+    await svc.enforceCloseFriends();
+    expect(kicked).toEqual(['examigo', null]);
+  });
+});
