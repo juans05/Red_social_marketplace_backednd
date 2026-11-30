@@ -25,6 +25,7 @@ export const COUPON_GRACE_MINUTES = 30; // al terminar el LIVE el cupón dura lo
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } satisfies Prisma.UserSelect;
 const PRODUCT_CARD = { id: true, title: true, price: true, currency: true, stock: true, images: true, options: true } satisfies Prisma.ProductSelect;
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
+const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS];
 
 @Injectable()
 export class LiveService implements OnModuleInit, OnModuleDestroy {
@@ -56,7 +57,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async sweep(now = new Date()) {
     const games = await this.prisma.liveGame.findMany({ where: { resolvedAt: null, endsAt: { lt: now } }, select: { id: true } });
     for (const g of games) await this.resolveGame(g.id);
-    await this.enforceCloseFriends();
+    await this.enforceAudience();
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
       select: { reservedSeconds: true, liveSession: { select: { id: true, hostId: true, startedAt: true } } },
@@ -92,8 +93,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       storeId = store.id;
     }
     const visibility = dto.visibility ?? Visibility.PUBLIC;
-    if (visibility === Visibility.CLOSE_FRIENDS && dto.mode === LiveMode.COMMERCE) {
-      throw new BadRequestException({ code: 'COMMERCE_IS_PUBLIC', message: 'Los LIVE de venta son para todos. Para mejores amigos usa un LIVE social' });
+    if (visibility !== Visibility.PUBLIC && dto.mode === LiveMode.COMMERCE) {
+      throw new BadRequestException({ code: 'COMMERCE_IS_PUBLIC', message: 'Los LIVE de venta son para toda la comunidad. Para amigos usa un LIVE social' });
     }
     return this.prisma.liveSession.create({
       data: { hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit' },
@@ -101,14 +102,28 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  // Un LIVE de mejores amigos solo lo ven quien transmite y su lista; para los demás "no existe".
+  // Público del LIVE: comunidad (todos), amigos (se siguen mutuamente) o súper amigos (lista elegida).
+  // Un LIVE privado solo lo ven quien transmite y su público; para los demás "no existe".
   async canWatch(viewerId: string | null, id: string) {
     const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, visibility: true } });
     if (!l) return false;
-    if (l.visibility !== Visibility.CLOSE_FRIENDS) return true;
+    if (!PRIVATE_LIVE.includes(l.visibility)) return true;
     if (!viewerId) return false;
     if (viewerId === l.hostId) return true;
+    if (l.visibility === Visibility.FRIENDS) {
+      return (await this.prisma.follow.count({ where: { OR: [{ followerId: viewerId, followedId: l.hostId }, { followerId: l.hostId, followedId: viewerId }] } })) === 2;
+    }
     return !!(await this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: l.hostId, friendId: viewerId } }, select: { ownerId: true } }));
+  }
+
+  // Quiénes pueden ver un LIVE privado (sin contar a quien transmite).
+  private async audience(hostId: string, visibility: Visibility, take?: number) {
+    if (visibility === Visibility.FRIENDS) {
+      const rows = await this.prisma.follow.findMany({ where: { followerId: hostId, followed: { following: { some: { followedId: hostId } } } }, select: { followedId: true }, take });
+      return rows.map((r) => r.followedId);
+    }
+    const rows = await this.prisma.closeFriend.findMany({ where: { ownerId: hostId }, select: { friendId: true }, take });
+    return rows.map((r) => r.friendId);
   }
 
   private async assertWatch(viewerId: string | null, id: string) {
@@ -136,13 +151,14 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       if (!count) throw new ConflictException('Este LIVE ya empezó');
     });
     // ponytail: avisa a los primeros 1000 seguidores en la misma petición. Pasar a la outbox cuando haya creadores con más.
-    // De mejores amigos: se avisa solo a la lista.
-    const to = l.visibility === Visibility.CLOSE_FRIENDS
-      ? (await this.prisma.closeFriend.findMany({ where: { ownerId: hostId }, select: { friendId: true }, take: 1000 })).map((c) => c.friendId)
+    // LIVE privado: se avisa solo a su público.
+    const to = PRIVATE_LIVE.includes(l.visibility)
+      ? await this.audience(hostId, l.visibility, 1000)
       : (await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 })).map((f) => f.followerId);
     if (to.length) {
-      const closeFriends = l.visibility === Visibility.CLOSE_FRIENDS;
-      await this.prisma.notification.createMany({ data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, title: l.title, closeFriends } })) });
+      await this.prisma.notification.createMany({
+        data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, title: l.title, audience: l.visibility, closeFriends: l.visibility === Visibility.CLOSE_FRIENDS } })),
+      });
     }
     return this.detail(hostId, id);
   }
@@ -191,7 +207,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       { name: viewer?.username ?? 'invitado', video: { room: id, roomJoin: true, canPublish: isHost, canSubscribe: true, canPublishData: false } },
       // En LIVE de mejores amigos el token de quien mira dura 5 min (LiveKit lo renueva mientras siga conectado):
       // a quien sacan de la lista no le sirve para volver a entrar.
-      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: !isHost && l.visibility === Visibility.CLOSE_FRIENDS ? '5m' : '6h', algorithm: 'HS256' },
+      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: !isHost && PRIVATE_LIVE.includes(l.visibility) ? '5m' : '6h', algorithm: 'HS256' },
     );
     return { url, token, canPublish: isHost };
   }
@@ -204,7 +220,13 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
         status: LiveStatus.LIVE, ...(mode && { mode }),
         OR: [
           { visibility: Visibility.PUBLIC },
-          ...(viewerId ? [{ visibility: Visibility.CLOSE_FRIENDS, OR: [{ hostId: viewerId }, { host: { closeFriends: { some: { friendId: viewerId } } } }] }] : []),
+          ...(viewerId
+            ? [
+                { visibility: { in: PRIVATE_LIVE }, hostId: viewerId },
+                { visibility: Visibility.CLOSE_FRIENDS, host: { closeFriends: { some: { friendId: viewerId } } } },
+                { visibility: Visibility.FRIENDS, host: { followers: { some: { followerId: viewerId } }, following: { some: { followedId: viewerId } } } },
+              ]
+            : []),
         ],
         host: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }) },
       },
@@ -432,13 +454,12 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return h;
   }
 
-  // Quien sale de la lista de mejores amigos (o deja de seguir, o es bloqueado) pierde el acceso aunque ya estuviera
-  // dentro: se le saca de la sala del chat y del video. Corre en el barrido, así que tarda como máximo 15 s.
-  async enforceCloseFriends() {
-    const lives = await this.prisma.liveSession.findMany({ where: { status: LiveStatus.LIVE, visibility: Visibility.CLOSE_FRIENDS }, select: { id: true, hostId: true } });
+  // Quien deja de ser parte del público (sale de súper amigos, deja de seguir o es bloqueado) pierde el acceso aunque
+  // ya estuviera dentro: se le saca de la sala del chat y del video. Corre en el barrido, así que tarda como máximo 15 s.
+  async enforceAudience() {
+    const lives = await this.prisma.liveSession.findMany({ where: { status: LiveStatus.LIVE, visibility: { in: PRIVATE_LIVE } }, select: { id: true, hostId: true, visibility: true } });
     for (const l of lives) {
-      const list = await this.prisma.closeFriend.findMany({ where: { ownerId: l.hostId }, select: { friendId: true } });
-      const allowed = new Set([l.hostId, ...list.map((c) => c.friendId)]);
+      const allowed = new Set([l.hostId, ...(await this.audience(l.hostId, l.visibility))]);
       for (const s of (await this.server?.in(l.id).fetchSockets()) ?? []) {
         const uid = (s.data.user as { id: string } | null | undefined)?.id;
         if (uid && allowed.has(uid)) continue;

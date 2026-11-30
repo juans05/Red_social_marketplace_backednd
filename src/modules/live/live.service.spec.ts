@@ -47,7 +47,21 @@ describe('LiveService.resolveGame', () => {
   });
 });
 
-describe('LiveService: LIVE de mejores amigos', () => {
+describe('LiveService: LIVE de amigos', () => {
+  it('FRIENDS: only mutual follows can watch', async () => {
+    const follows = [['amiga', 'host'], ['host', 'amiga'], ['fan', 'host']];
+    const prisma = {
+      liveSession: { findUnique: async () => ({ hostId: 'host', visibility: 'FRIENDS' }) },
+      follow: { count: async (a: any) => follows.filter(([f, d]) => a.where.OR.some((o: any) => o.followerId === f && o.followedId === d)).length },
+    };
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    expect(await svc.canWatch('amiga', 'l1')).toBe(true);
+    expect(await svc.canWatch('fan', 'l1')).toBe(false); // solo sigue, no es amiga
+    expect(await svc.canWatch(null, 'l1')).toBe(false);
+  });
+});
+
+describe('LiveService: LIVE de súper amigos', () => {
   const prisma = {
     liveSession: { findUnique: async () => ({ hostId: 'host', status: LiveStatus.LIVE, visibility: 'CLOSE_FRIENDS' }) },
     closeFriend: { findUnique: async (a: any) => (a.where.ownerId_friendId.friendId === 'amiga' ? { ownerId: 'host' } : null) },
@@ -79,17 +93,17 @@ describe('LiveService: LIVE de mejores amigos', () => {
   });
 });
 
-describe('LiveService.enforceCloseFriends', () => {
+describe('LiveService.enforceAudience', () => {
   it('removes from the room anyone who is no longer on the host list', async () => {
     const prisma = {
-      liveSession: { findMany: async () => [{ id: 'l1', hostId: 'host' }] },
+      liveSession: { findMany: async () => [{ id: 'l1', hostId: 'host', visibility: 'CLOSE_FRIENDS' }] },
       closeFriend: { findMany: async () => [{ friendId: 'amiga' }] },
     };
     const svc = new LiveService(prisma as any, config({}) as any, {} as any);
     const kicked: (string | null)[] = [];
     const sock = (id: string | null) => ({ data: { user: id && { id } }, emit: () => undefined, leave: () => kicked.push(id) });
     svc.server = { in: () => ({ fetchSockets: async () => [sock('host'), sock('amiga'), sock('examigo'), sock(null)] }) } as any;
-    await svc.enforceCloseFriends();
+    await svc.enforceAudience();
     expect(kicked).toEqual(['examigo', null]);
   });
 });

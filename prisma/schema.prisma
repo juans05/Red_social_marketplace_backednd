@@ -212,7 +212,8 @@ enum Visibility {
   PUBLIC
   FOLLOWERS
   PRIVATE
-  CLOSE_FRIENDS // solo LIVEs: quien transmite y su lista de mejores amigos
+  CLOSE_FRIENDS // solo LIVEs: quien transmite y su lista de súper amigos
+  FRIENDS // solo LIVEs: quien transmite y sus amigos (se siguen mutuamente)
 }
 
 model Video {
