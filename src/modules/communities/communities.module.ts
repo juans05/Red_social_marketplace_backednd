@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Module, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Module, Param, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Auth } from '../auth/decorators/auth.decorator';
@@ -7,7 +7,7 @@ import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommunitiesService } from './communities.service';
-import { CommentDto, CommunityDto, CourseDto, EventDto, LessonDto, ListQuery, PostDto, PostsQuery } from './dto';
+import { CommentDto, CommunityDto, CommunityPaymentDto, CourseDto, EventDto, LessonDto, ListQuery, MembershipDto, PaymentReviewDto, PostDto, PostsQuery } from './dto';
 
 @ApiTags('Comunidades')
 @Controller()
@@ -29,6 +29,22 @@ class CommunitiesController {
 
   @Post('communities/:id/join') @Auth()
   join(@CurrentUser('id') me: string, @Param('id') id: string) { return this.c.join(me, id); }
+
+  @Put('communities/:id/membership') @Auth()
+  @ApiOperation({ summary: 'Dueño: gratis (price null) o precio mensual con Yape/Plin' })
+  setMembership(@CurrentUser('id') me: string, @Param('id') id: string, @Body() dto: MembershipDto) { return this.c.setMembership(me, id, dto); }
+
+  @Post('communities/:id/payments') @Auth()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Enviar el comprobante del pago mensual (lo aprueba el dueño)' })
+  pay(@CurrentUser('id') me: string, @Param('id') id: string, @Body() dto: CommunityPaymentDto) { return this.c.pay(me, id, dto); }
+
+  @Get('communities/:id/payments') @Auth()
+  payments(@CurrentUser('id') me: string, @Param('id') id: string) { return this.c.payments(me, id); }
+
+  @Post('community-payments/:id/review') @Auth() @HttpCode(200)
+  @ApiOperation({ summary: 'Dueño: aprobar (30 días de acceso) o rechazar un pago' })
+  review(@CurrentUser('id') me: string, @Param('id') id: string, @Body() dto: PaymentReviewDto) { return this.c.reviewPayment(me, id, dto.approve, dto.reason); }
 
   @Delete('communities/:id/join') @Auth()
   leave(@CurrentUser('id') me: string, @Param('id') id: string) { return this.c.leave(me, id); }

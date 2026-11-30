@@ -1,18 +1,22 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { CommunityRole, PostCategory, Prisma, VideoStatus } from '@prisma/client';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { CommunityPaymentStatus, CommunityRole, NotificationType, PaymentMethod, PostCategory, Prisma, VideoStatus } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { slugify } from '../commerce/commerce.service';
 import { CloudinaryService } from '../media/cloudinary.service';
-import { CommunityDto, CourseDto, EventDto, LessonDto, PostDto } from './dto';
+import { CommunityDto, CommunityPaymentDto, CourseDto, EventDto, LessonDto, MembershipDto, PostDto } from './dto';
 
 // Niveles por puntos (me gusta recibidos dentro de la comunidad). Cada nivel cuesta más que el anterior.
 export const LEVELS = [0, 5, 20, 65, 155, 515, 2015, 8015, 33015];
 export const levelOf = (points: number) => LEVELS.filter((t) => points >= t).length;
 
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } satisfies Prisma.UserSelect;
-const COMMUNITY_CARD = { id: true, slug: true, name: true, description: true, coverUrl: true, memberCount: true, owner: { select: USER_CARD } } satisfies Prisma.CommunitySelect;
+const COMMUNITY_CARD = { id: true, slug: true, name: true, description: true, coverUrl: true, memberCount: true, price: true, owner: { select: USER_CARD } } satisfies Prisma.CommunitySelect;
+export const PERIOD_DAYS = 30; // un pago = 30 días de acceso
+
+// Acceso vigente: comunidad gratis, miembro sin vencimiento (dueño o de antes del cobro) o pago al día.
+export const hasAccess = (price: unknown, paidUntil: Date | null, now = new Date()) => price == null || paidUntil == null || paidUntil > now;
 const PAGE = 20;
 const STAFF: CommunityRole[] = [CommunityRole.OWNER, CommunityRole.MODERATOR];
 
@@ -32,9 +36,9 @@ export class CommunitiesService {
   async mine(userId: string) {
     const rows = await this.prisma.communityMember.findMany({
       where: { userId, community: { deletedAt: null } }, orderBy: { joinedAt: 'desc' },
-      select: { role: true, points: true, community: { select: COMMUNITY_CARD } },
+      select: { role: true, points: true, paidUntil: true, community: { select: COMMUNITY_CARD } },
     });
-    return rows.map((r) => ({ ...r.community, role: r.role, level: levelOf(r.points) }));
+    return rows.map((r) => ({ ...r.community, role: r.role, level: levelOf(r.points), active: hasAccess(r.community.price, r.paidUntil) }));
   }
 
   async create(user: AuthUser, dto: CommunityDto) {
@@ -54,12 +58,17 @@ export class CommunitiesService {
   }
 
   private async member(communityId: string, userId: string) {
-    return this.prisma.communityMember.findUnique({ where: { communityId_userId: { communityId, userId } }, select: { role: true, points: true } });
+    const m = await this.prisma.communityMember.findUnique({
+      where: { communityId_userId: { communityId, userId } },
+      select: { role: true, points: true, paidUntil: true, community: { select: { price: true } } },
+    });
+    return m && { role: m.role, points: m.points, paidUntil: m.paidUntil, active: hasAccess(m.community.price, m.paidUntil) };
   }
 
   private async requireMember(communityId: string, userId: string, staff = false) {
     const m = await this.member(communityId, userId);
     if (!m) throw new ForbiddenException({ code: 'NOT_MEMBER', message: 'Únete a la comunidad para participar' });
+    if (!m.active) throw new ForbiddenException({ code: 'MEMBERSHIP_EXPIRED', message: 'Tu membresía venció. Renuévala para seguir participando' });
     if (staff && !STAFF.includes(m.role)) throw new ForbiddenException('Solo el dueño o los moderadores');
     return m;
   }
@@ -67,18 +76,34 @@ export class CommunitiesService {
   async detail(viewerId: string | null, slugOrId: string) {
     const c = await this.prisma.community.findFirst({
       where: { OR: [{ slug: slugOrId }, { id: slugOrId }], deletedAt: null },
-      select: { ...COMMUNITY_CARD, createdAt: true, _count: { select: { courses: true, posts: { where: { deletedAt: null } } } } },
+      select: {
+        ...COMMUNITY_CARD, yapeNumber: true, plinNumber: true, createdAt: true,
+        _count: { select: { courses: true, posts: { where: { deletedAt: null } }, payments: { where: { status: CommunityPaymentStatus.UNDER_REVIEW } } } },
+      },
     });
     if (!c) throw new NotFoundException('Comunidad no encontrada');
     const m = viewerId ? await this.member(c.id, viewerId) : null;
-    const { _count, ...rest } = c;
-    return { ...rest, courses: _count.courses, posts: _count.posts, me: m && { role: m.role, points: m.points, level: levelOf(m.points), nextLevelAt: LEVELS[levelOf(m.points)] ?? null } };
+    const pending = viewerId
+      ? await this.prisma.communityPayment.findFirst({ where: { communityId: c.id, userId: viewerId, status: CommunityPaymentStatus.UNDER_REVIEW }, select: { id: true, method: true, amount: true, createdAt: true } })
+      : null;
+    const { _count, yapeNumber, plinNumber, ...rest } = c;
+    return {
+      ...rest, courses: _count.courses, posts: _count.posts,
+      // Los números de pago se muestran solo con sesión (para pagar hay que estar dentro).
+      ...(viewerId && rest.price != null && { yapeNumber, plinNumber }),
+      me: m && {
+        role: m.role, points: m.points, level: levelOf(m.points), nextLevelAt: LEVELS[levelOf(m.points)] ?? null, paidUntil: m.paidUntil, active: m.active,
+        ...(m.role === CommunityRole.OWNER && { pendingPayments: _count.payments }),
+      },
+      pendingPayment: pending,
+    };
   }
 
-  // Comunidad gratuita: unirse es un toque. ponytail: membresía de pago cuando exista pasarela y comisión.
+  // Gratis: unirse es un toque. De pago: se entra al aprobarse el primer pago (ver pay / activate).
   async join(userId: string, id: string) {
-    const c = await this.prisma.community.findFirst({ where: { id, deletedAt: null }, select: { id: true } });
+    const c = await this.prisma.community.findFirst({ where: { id, deletedAt: null }, select: { id: true, price: true } });
     if (!c) throw new NotFoundException('Comunidad no encontrada');
+    if (c.price != null) throw new BadRequestException({ code: 'PAYMENT_REQUIRED', message: 'Esta comunidad es de pago: envía tu pago para entrar' });
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.communityMember.createMany({ data: [{ communityId: id, userId }], skipDuplicates: true });
       if (count) await tx.community.update({ where: { id }, data: { memberCount: { increment: 1 } } });
@@ -94,6 +119,93 @@ export class CommunitiesService {
       if (count) await tx.community.update({ where: { id }, data: { memberCount: { decrement: 1 } } });
     });
     return { ok: true };
+  }
+
+  // ---------- Membresía de pago ----------
+
+  async setMembership(userId: string, id: string, dto: MembershipDto) {
+    const m = await this.member(id, userId);
+    if (m?.role !== CommunityRole.OWNER) throw new ForbiddenException('Solo el dueño define el precio');
+    const price = dto.price ?? null;
+    if (price != null && !dto.yapeNumber && !dto.plinNumber) throw new BadRequestException('Agrega tu Yape o Plin para recibir los pagos');
+    await this.prisma.community.update({ where: { id }, data: { price, yapeNumber: dto.yapeNumber ?? null, plinNumber: dto.plinNumber ?? null } });
+    return this.detail(userId, id);
+  }
+
+  // El miembro paga al Yape/Plin del dueño y sube el comprobante; el dueño lo revisa.
+  async pay(userId: string, id: string, dto: CommunityPaymentDto) {
+    const c = await this.prisma.community.findFirst({ where: { id, deletedAt: null }, select: { id: true, ownerId: true, price: true, yapeNumber: true, plinNumber: true } });
+    if (!c) throw new NotFoundException('Comunidad no encontrada');
+    if (c.price == null) throw new BadRequestException('Esta comunidad es gratis');
+    if (c.ownerId === userId) throw new BadRequestException('Eres el dueño de esta comunidad');
+    if ((dto.method === 'YAPE' && !c.yapeNumber) || (dto.method === 'PLIN' && !c.plinNumber)) throw new BadRequestException('La comunidad no recibe pagos por ese medio');
+    if (await this.prisma.communityPayment.count({ where: { communityId: id, userId, status: CommunityPaymentStatus.UNDER_REVIEW } })) {
+      throw new ConflictException({ code: 'PAYMENT_PENDING', message: 'Ya enviaste un pago que el dueño está revisando' });
+    }
+    const file = await this.cloudinary.verifyUpload(userId, 'receipt', dto.receiptPublicId);
+    try {
+      await this.prisma.communityPayment.create({
+        data: {
+          communityId: id, userId, amount: c.price, method: dto.method as PaymentMethod, evidenceUrl: this.cloudinary.imageUrl(file, 'c_limit,w_1200'),
+          providerRef: dto.operationCode ? `manual:${id}:${dto.operationCode}` : null,
+        },
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Ese código de operación ya se usó');
+      throw e;
+    }
+    await this.notify(c.ownerId, { kind: 'COMMUNITY_PAYMENT_PENDING', communityId: id });
+    return this.detail(userId, id);
+  }
+
+  // Pagos por revisar (solo el dueño: el dinero llega a su Yape/Plin).
+  async payments(userId: string, id: string) {
+    const m = await this.member(id, userId);
+    if (m?.role !== CommunityRole.OWNER) throw new ForbiddenException('Solo el dueño revisa los pagos');
+    return this.prisma.communityPayment.findMany({
+      where: { communityId: id, status: CommunityPaymentStatus.UNDER_REVIEW },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+      select: { id: true, amount: true, currency: true, method: true, evidenceUrl: true, providerRef: true, createdAt: true, user: { select: USER_CARD } },
+    });
+  }
+
+  async reviewPayment(userId: string, paymentId: string, approve: boolean, reason?: string) {
+    const p = await this.prisma.communityPayment.findFirst({
+      where: { id: paymentId, community: { ownerId: userId } },
+      select: { id: true, communityId: true, userId: true },
+    });
+    if (!p) throw new NotFoundException('Pago no encontrado');
+    const periodEnd = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.communityPayment.updateMany({
+        where: { id: p.id, status: CommunityPaymentStatus.UNDER_REVIEW },
+        data: { status: approve ? CommunityPaymentStatus.APPROVED : CommunityPaymentStatus.REJECTED, reviewedAt: new Date(), reason },
+      });
+      if (!count) throw new ConflictException('Este pago ya fue revisado');
+      if (!approve) return null;
+      const end = await this.activate(tx, p.communityId, p.userId);
+      await tx.communityPayment.update({ where: { id: p.id }, data: { periodEnd: end } });
+      return end;
+    });
+    await this.notify(p.userId, { kind: approve ? 'COMMUNITY_PAYMENT_APPROVED' : 'COMMUNITY_PAYMENT_REJECTED', communityId: p.communityId, ...(periodEnd && { paidUntil: periodEnd.toISOString() }), ...(reason && { reason }) });
+    return { id: p.id, approved: approve, paidUntil: periodEnd };
+  }
+
+  // Suma PERIOD_DAYS al acceso (desde hoy o desde donde vencía, si renovó antes). Es lo que llamará una pasarela.
+  async activate(tx: Prisma.TransactionClient, communityId: string, userId: string, now = new Date()) {
+    const m = await tx.communityMember.findUnique({ where: { communityId_userId: { communityId, userId } }, select: { paidUntil: true } });
+    const from = m?.paidUntil && m.paidUntil > now ? m.paidUntil : now;
+    const paidUntil = new Date(from.getTime() + PERIOD_DAYS * 86_400_000);
+    if (m) await tx.communityMember.update({ where: { communityId_userId: { communityId, userId } }, data: { paidUntil } });
+    else {
+      await tx.communityMember.create({ data: { communityId, userId, paidUntil } });
+      await tx.community.update({ where: { id: communityId }, data: { memberCount: { increment: 1 } } });
+    }
+    return paidUntil;
+  }
+
+  private notify(userId: string, payload: Prisma.InputJsonObject) {
+    return this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload } }).catch(() => undefined);
   }
 
   // ---------- Publicaciones ----------

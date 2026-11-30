@@ -1,10 +1,30 @@
 import { EventKind, PostCategory } from '@prisma/client';
-import { IsISO8601, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsISO8601, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+
+const PHONE = /^\+?\d{9,15}$/;
 
 export class CommunityDto {
   @IsString() @Length(3, 60) name: string;
   @IsOptional() @IsString() @MaxLength(500) description?: string;
   @IsOptional() @IsString() @MaxLength(200) coverPublicId?: string;
+}
+
+// Gratis (price null) o de pago mensual; para cobrar hace falta Yape o Plin.
+export class MembershipDto {
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(1) @Max(9999) price?: number | null;
+  @IsOptional() @Matches(PHONE, { message: 'Número de Yape inválido' }) yapeNumber?: string | null;
+  @IsOptional() @Matches(PHONE, { message: 'Número de Plin inválido' }) plinNumber?: string | null;
+}
+
+export class CommunityPaymentDto {
+  @IsIn(['YAPE', 'PLIN']) method: 'YAPE' | 'PLIN';
+  @IsString() @MaxLength(200) receiptPublicId: string;
+  @IsOptional() @Matches(/^[\w-]{4,40}$/, { message: 'Código de operación inválido' }) operationCode?: string;
+}
+
+export class PaymentReviewDto {
+  @IsBoolean() approve: boolean;
+  @IsOptional() @IsString() @MaxLength(300) reason?: string;
 }
 
 export class ListQuery {

@@ -90,6 +90,7 @@ model User {
   gameAnswers        LiveGameAnswer[]
   communitiesOwned   Community[]
   memberships        CommunityMember[]
+  communityPayments  CommunityPayment[]
   communityPosts     CommunityPost[]
   postLikes          CommunityPostLike[]
   postComments       CommunityComment[]
@@ -956,18 +957,22 @@ enum CommunityRole {
 
 // ponytail: solo comunidades gratuitas. La membresía de pago espera la pasarela y la comisión (decisión del negocio).
 model Community {
-  id          String            @id @default(cuid())
+  id          String             @id @default(cuid())
   ownerId     String
-  slug        String            @unique
+  slug        String             @unique
   name        String
-  description String?           @db.VarChar(500)
+  description String?            @db.VarChar(500)
   coverUrl    String?
-  memberCount Int               @default(0)
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  memberCount Int                @default(0)
+  price       Decimal?           @db.Decimal(10, 2) // membresía mensual en soles; null = gratis
+  yapeNumber  String? // donde se paga la membresía (al dueño)
+  plinNumber  String?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
   deletedAt   DateTime?
-  owner       User              @relation(fields: [ownerId], references: [id])
+  owner       User               @relation(fields: [ownerId], references: [id])
   members     CommunityMember[]
+  payments    CommunityPayment[]
   posts       CommunityPost[]
   courses     Course[]
   events      CommunityEvent[]
@@ -981,6 +986,7 @@ model CommunityMember {
   userId      String
   role        CommunityRole @default(MEMBER)
   points      Int           @default(0) // me gusta recibidos en esta comunidad
+  paidUntil   DateTime? // acceso pagado hasta; null = sin vencimiento (gratis, dueño o miembro de antes del cobro)
   joinedAt    DateTime      @default(now())
   community   Community     @relation(fields: [communityId], references: [id], onDelete: Cascade)
   user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -989,6 +995,37 @@ model CommunityMember {
   @@index([communityId, points])
   @@index([userId])
   @@map("community_members")
+}
+
+enum CommunityPaymentStatus {
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+}
+
+// Pago de la membresía mensual. Hoy: comprobante de Yape/Plin que aprueba el dueño (provider MANUAL).
+// Una pasarela crearía el pago ya aprobado (provider + providerRef) y llamaría a la misma activación.
+model CommunityPayment {
+  id          String                 @id @default(cuid())
+  communityId String
+  userId      String
+  amount      Decimal                @db.Decimal(10, 2)
+  currency    String                 @default("PEN")
+  method      PaymentMethod
+  provider    String                 @default("MANUAL")
+  providerRef String?                @unique // código de operación o id del cobro en la pasarela
+  evidenceUrl String?
+  status      CommunityPaymentStatus @default(UNDER_REVIEW)
+  periodEnd   DateTime? // hasta cuándo quedó el acceso al aprobarse
+  reason      String?
+  reviewedAt  DateTime?
+  createdAt   DateTime               @default(now())
+  community   Community              @relation(fields: [communityId], references: [id], onDelete: Cascade)
+  user        User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([communityId, status])
+  @@index([userId, communityId])
+  @@map("community_payments")
 }
 
 enum PostCategory {
