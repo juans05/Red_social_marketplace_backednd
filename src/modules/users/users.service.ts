@@ -13,6 +13,7 @@ const PROFILE_SELECT = {
   displayName: true,
   avatarUrl: true,
   bio: true,
+  website: true,
   phone: true,
   roles: true,
   emailVerifiedAt: true,
@@ -31,7 +32,7 @@ export class UsersService {
 
   async updateMe(id: string, dto: UpdateUserDto) {
     try {
-      return await this.prisma.user.update({ where: { id }, data: dto, select: PROFILE_SELECT });
+      return await this.prisma.user.update({ where: { id }, data: { ...dto, website: dto.website === '' ? null : dto.website }, select: PROFILE_SELECT });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException(`${(e.meta?.target as string[])?.join(', ')} ya está en uso`);

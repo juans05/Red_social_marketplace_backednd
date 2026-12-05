@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Put, Query, Res } from '@nestjs/common';
+import { Response } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { BlockKind } from '@prisma/client';
@@ -103,5 +104,34 @@ export class ProfilesController {
   @Auth()
   unblock(@CurrentUser('id') me: string, @Param('id') id: string) {
     return this.social.unblock(me, id);
+  }
+}
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Página pública del perfil: es lo que abre el QR o el enlace compartido. El botón abre la app.
+@ApiTags('Users')
+@Controller('u')
+export class ProfilePageController {
+  constructor(private readonly social: SocialService) {}
+
+  @Get(':username')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src https:; frame-ancestors 'none'")
+  async page(@Param('username') username: string, @Res() res: Response) {
+    const p = await this.social.profile(null, username).catch(() => null);
+    const name = esc(p?.displayName ?? 'Perfil no disponible');
+    const body = p
+      ? `${p.avatarUrl ? `<img src="${esc(p.avatarUrl)}" alt="" width="96" height="96">` : ''}
+<h1>${name}</h1><p class="u">@${esc(p.username)}</p>${p.bio ? `<p>${esc(p.bio)}</p>` : ''}
+<a class="b" href="tapza://open/u/${encodeURIComponent(p.username)}">Abrir en Tapza</a>`
+      : '<h1>Perfil no disponible</h1>';
+    res.status(p ? 200 : 404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${name} en Tapza</title>
+<meta property="og:title" content="${name} (@${esc(p?.username)}) en Tapza"><meta property="og:description" content="${esc(p?.bio ?? 'Sígueme en Tapza')}">
+${p?.avatarUrl ? `<meta property="og:image" content="${esc(p.avatarUrl)}">` : ''}
+<style>body{margin:0;font-family:system-ui,sans-serif;color:#17121C;text-align:center;padding:48px 24px}img{border-radius:50%;object-fit:cover}
+h1{margin:16px 0 4px;font-size:24px}.u{color:#6A6170;margin:0 0 12px}.b{display:inline-block;margin-top:20px;background:#D6006A;color:#fff;
+text-decoration:none;font-weight:700;padding:14px 28px;border-radius:999px}</style></head><body>${body}</body></html>`);
   }
 }

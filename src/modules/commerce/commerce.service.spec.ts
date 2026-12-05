@@ -1,7 +1,7 @@
 import { HoldStatus, LiveStatus, Prisma } from '@prisma/client';
 import { levelOf } from '../communities/communities.service';
 import { CommerceService } from './commerce.service';
-import { discounted, orderTotals } from './pricing';
+import { buildVariants, discounted, orderTotals } from './pricing';
 
 describe('pricing', () => {
   it('rounds discounts to the cent and only applies the coupon to items not already on a flash offer', () => {
@@ -12,19 +12,35 @@ describe('pricing', () => {
     expect(orderTotals([{ unitPrice: '50' }]).discount.toString()).toBe('0');
   });
 
+  it('builds every color/size combination with its own stock and the total', () => {
+    const v = buildVariants([{ name: 'Color', values: ['Rojo', ' Azul ', 'Rojo'] }, { name: 'Talla', values: ['S', 'M'] }], [{ label: 'Rojo / M', stock: 3 }, { label: 'Azul / S', stock: 2 }]);
+    expect(v!.variants).toEqual([
+      { label: 'Rojo / S', stock: 0 }, { label: 'Rojo / M', stock: 3 }, { label: 'Azul / S', stock: 2 }, { label: 'Azul / M', stock: 0 },
+    ]);
+    expect(v!.stock).toBe(5);
+    expect(buildVariants([])).toBeNull();
+    expect(buildVariants([{ name: 'Talla', values: [' '] }])).toBeNull();
+    const many = Array.from({ length: 11 }, (_, i) => `v${i}`);
+    expect(() => buildVariants([{ name: 'A', values: many }, { name: 'B', values: many }])).toThrow('Hasta 100');
+  });
+
   it('maps community points to levels', () => {
     expect([0, 4, 5, 19, 20, 33015].map(levelOf)).toEqual([1, 1, 2, 2, 3, 9]);
   });
 });
 
 describe('CommerceService.hold', () => {
-  function setup({ stock = 1, options = [] as string[], offer = null as null | { id: string; percent: number; unitsLeft: number } } = {}) {
+  function setup({ stock = 1, options = [] as string[], variants = {} as Record<string, number>, offer = null as null | { id: string; percent: number; unitsLeft: number } } = {}) {
     const created: any[] = [];
+    const nVariants = Object.keys(variants).length;
     let unitsLeft = offer?.unitsLeft ?? 0;
     const tx = {
       product: {
-        findFirst: async () => ({ id: 'p1', price: new Prisma.Decimal('100.00'), storeId: 's1', options, store: { ownerId: 'seller' } }),
+        findFirst: async () => ({ id: 'p1', price: new Prisma.Decimal('100.00'), storeId: 's1', options, store: { ownerId: 'seller' }, _count: { variants: nVariants } }),
         updateMany: async () => (stock > 0 ? (stock--, { count: 1 }) : { count: 0 }),
+      },
+      productVariant: {
+        updateMany: async ({ where }: any) => ((variants[where.label] ?? 0) > 0 ? (variants[where.label]--, { count: 1 }) : { count: 0 }),
       },
       hold: { count: async () => 0, create: async ({ data }: any) => (created.push(data), data) },
       liveSession: { findFirst: async (a: any) => (a.where.status === LiveStatus.LIVE ? { id: 'l1' } : null) },
@@ -58,6 +74,13 @@ describe('CommerceService.hold', () => {
     expect(created.map((h) => [h.unitPrice.toString(), h.offerId])).toEqual([['70', 'o1'], ['100', null]]);
   });
 
+  it('with variants, a sold-out combination is refused even if others have stock', async () => {
+    const { svc } = setup({ stock: 3, options: ['Rojo / M', 'Azul / M'], variants: { 'Rojo / M': 1, 'Azul / M': 2 } });
+    await expect(svc.hold('a', { productId: 'p1', option: 'Rojo / M' })).resolves.toMatchObject({ option: 'Rojo / M' });
+    await expect(svc.hold('b', { productId: 'p1', option: 'Rojo / M' })).rejects.toMatchObject({ response: { code: 'SOLD_OUT' } });
+    await expect(svc.hold('b', { productId: 'p1', option: 'Azul / M' })).resolves.toMatchObject({ option: 'Azul / M' });
+  });
+
   it('never lets sellers hold their own products', async () => {
     const { svc } = setup();
     await expect(svc.hold('seller', { productId: 'p1' })).rejects.toThrow('propia tienda');
@@ -71,7 +94,7 @@ describe('CommerceService.sweep', () => {
     const tx = {
       hold: {
         updateMany: async () => (status === HoldStatus.ACTIVE ? ((status = HoldStatus.EXPIRED), { count: 1 }) : { count: 0 }),
-        findUniqueOrThrow: async () => ({ productId: 'p1', offerId: null }),
+        findUniqueOrThrow: async () => ({ productId: 'p1', offerId: null, option: null }),
       },
       product: { update: async (a: any) => increments.push(a) },
     };

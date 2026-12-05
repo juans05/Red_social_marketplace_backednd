@@ -40,3 +40,18 @@ export const canAdvance = (from: string, to: string) => {
   const a = FULFILLMENT_FLOW.indexOf(from as never), b = FULFILLMENT_FLOW.indexOf(to as never);
   return a >= 0 && b > a;
 };
+
+export const MAX_VARIANTS = 100;
+
+// Combinaciones de los grupos ("Rojo / M") con su stock (la que falte, 0). null = producto sin variantes.
+export function buildVariants(groups?: { name: string; values: string[] }[], stocks: { label: string; stock: number }[] = []) {
+  const clean = (groups ?? [])
+    .map((g) => ({ name: g.name.trim(), values: [...new Set(g.values.map((v) => v.trim()).filter(Boolean))] }))
+    .filter((g) => g.name && g.values.length);
+  if (!clean.length) return null;
+  const labels = clean.reduce<string[]>((acc, g) => acc.flatMap((a) => g.values.map((v) => (a ? `${a} / ${v}` : v))), ['']);
+  if (labels.length > MAX_VARIANTS) throw new BadRequestException(`Hasta ${MAX_VARIANTS} combinaciones por producto. Quita algún color o talla`);
+  const given = new Map(stocks.map((s) => [s.label.trim(), s.stock]));
+  const variants = labels.map((label) => ({ label, stock: given.get(label) ?? 0 }));
+  return { groups: clean, variants, stock: variants.reduce((n, v) => n + v.stock, 0) };
+}

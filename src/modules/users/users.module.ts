@@ -4,13 +4,13 @@ import { UsersController } from './users.controller';
 import { AdminUsersController } from './admin-users.controller';
 import { UsersService } from './users.service';
 import { SocialService } from './social.service';
-import { MeSocialController, ProfilesController } from './profiles.controller';
+import { MeSocialController, ProfilePageController, ProfilesController } from './profiles.controller';
 import { VideosModule } from '../videos/videos.module';
 
 @Module({
   imports: [MediaModule, VideosModule],
   // El orden importa: /users/me/* antes que /users/:username.
-  controllers: [UsersController, MeSocialController, AdminUsersController, ProfilesController],
+  controllers: [UsersController, MeSocialController, AdminUsersController, ProfilesController, ProfilePageController],
   providers: [UsersService, SocialService],
 })
 export class UsersModule {}

@@ -7,13 +7,14 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDto, UpdateProductDto } from './dto';
-import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, canAdvance, deliveryCharge, discounted, orderTotals } from './pricing';
+import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, orderTotals } from './pricing';
 
 type Tx = Prisma.TransactionClient;
 
 
 const PRODUCT_SELECT = {
   id: true, storeId: true, title: true, description: true, price: true, currency: true, stock: true, status: true, images: true, options: true,
+  variantGroups: true, variants: { select: { label: true, stock: true } },
 } satisfies Prisma.ProductSelect;
 const STORE_PUBLIC = {
   id: true, name: true, slug: true, description: true, logoUrl: true, verificationStatus: true, whatsappNumber: true,
@@ -162,31 +163,52 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return s.id;
   }
 
-  private async images(userId: string, ids?: string[]) {
-    if (!ids) return undefined;
-    const files = await Promise.all(ids.map((id) => this.cloudinary.verifyUpload(userId, 'product', id)));
-    return files.map((f) => this.cloudinary.imageUrl(f, 'c_fill,w_900,h_1200'));
+  // Fotos en orden: una URL se conserva solo si ya es de este producto; un public_id se verifica en Cloudinary.
+  private async photos(userId: string, photos?: string[], current: string[] = []) {
+    if (!photos) return undefined;
+    return Promise.all(photos.map(async (x) => {
+      if (!/^https?:\/\//.test(x)) return this.cloudinary.imageUrl(await this.cloudinary.verifyUpload(userId, 'product', x), 'c_fill,w_900,h_1200');
+      if (!current.includes(x)) throw new BadRequestException('Esa foto no es de este producto');
+      return x;
+    }));
   }
 
   async createProduct(userId: string, dto: ProductDto) {
     const storeId = await this.ownStoreId(userId);
-    const { imagePublicIds, ...data } = dto;
+    const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
+    const v = buildVariants(variantGroups, variants);
     return this.prisma.product.create({
-      data: { ...data, options: cleanOptions(dto.options), storeId, images: (await this.images(userId, imagePublicIds)) ?? [], status: dto.status ?? ProductStatus.ACTIVE },
+      data: {
+        ...data, storeId, status: dto.status ?? ProductStatus.ACTIVE,
+        images: (await this.photos(userId, photos ?? imagePublicIds)) ?? [],
+        options: v ? v.variants.map((x) => x.label) : cleanOptions(dto.options),
+        ...(v && { stock: v.stock, variantGroups: v.groups, variants: { create: v.variants } }),
+      },
       select: PRODUCT_SELECT,
     });
   }
 
+  // variantGroups reemplaza todas las combinaciones (el stock que se envía es el disponible ahora); [] las quita.
   async updateProduct(userId: string, id: string, dto: UpdateProductDto) {
     const storeId = await this.ownStoreId(userId);
-    const { imagePublicIds, ...data } = dto;
-    const images = await this.images(userId, imagePublicIds);
-    const { count } = await this.prisma.product.updateMany({
-      where: { id, storeId },
-      data: { ...data, ...(dto.options && { options: cleanOptions(dto.options) }), ...(images && { images }) },
+    const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
+    const current = await this.prisma.product.findFirst({ where: { id, storeId }, select: { images: true } });
+    if (!current) throw new NotFoundException('Producto no encontrado');
+    const images = await this.photos(userId, photos ?? imagePublicIds, current.images);
+    const v = variantGroups && buildVariants(variantGroups, variants);
+    return this.prisma.$transaction(async (tx) => {
+      if (variantGroups) await tx.productVariant.deleteMany({ where: { productId: id } });
+      return tx.product.update({
+        where: { id },
+        data: {
+          ...data, ...(dto.options && { options: cleanOptions(dto.options) }), ...(images && { images }),
+          ...(variantGroups && (v
+            ? { stock: v.stock, options: v.variants.map((x) => x.label), variantGroups: v.groups, variants: { create: v.variants } }
+            : { variantGroups: Prisma.DbNull })),
+        },
+        select: PRODUCT_SELECT,
+      });
     });
-    if (!count) throw new NotFoundException('Producto no encontrado');
-    return this.prisma.product.findUniqueOrThrow({ where: { id }, select: PRODUCT_SELECT });
   }
 
   async myProducts(userId: string) {
@@ -211,14 +233,19 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.$transaction(async (tx) => {
       const p = await tx.product.findFirst({
         where: { id: dto.productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
-        select: { id: true, price: true, storeId: true, options: true, store: { select: { ownerId: true } } },
+        select: { id: true, price: true, storeId: true, options: true, store: { select: { ownerId: true } }, _count: { select: { variants: true } } },
       });
       if (!p) throw new NotFoundException('Producto no disponible');
       if (p.store.ownerId === userId) throw new BadRequestException('No puedes separar productos de tu propia tienda');
-      if (p.options.length && !p.options.includes(dto.option ?? '')) throw new BadRequestException({ code: 'OPTION_REQUIRED', message: 'Elige una talla' });
+      if (p.options.length && !p.options.includes(dto.option ?? '')) throw new BadRequestException({ code: 'OPTION_REQUIRED', message: 'Elige una opción' });
       const active = await tx.hold.count({ where: { userId, status: HoldStatus.ACTIVE } });
       if (active >= MAX_ACTIVE_HOLDS) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
 
+      // Con variantes baja primero la combinación elegida, y luego el total del producto (siempre se mueven juntos).
+      if (p._count.variants) {
+        const v = await tx.productVariant.updateMany({ where: { productId: p.id, label: dto.option, stock: { gt: 0 } }, data: { stock: { decrement: 1 } } });
+        if (!v.count) throw new ConflictException({ code: 'SOLD_OUT', message: `Se agotó ${dto.option}` });
+      }
       const { count } = await tx.product.updateMany({ where: { id: p.id, stock: { gt: 0 } }, data: { stock: { decrement: 1 } } });
       if (!count) throw new ConflictException({ code: 'SOLD_OUT', message: 'Se agotó' });
 
@@ -277,8 +304,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   private async releaseHold(tx: Tx, id: string, to: HoldStatus) {
     const { count } = await tx.hold.updateMany({ where: { id, status: HoldStatus.ACTIVE }, data: { status: to } });
     if (!count) return;
-    const h = await tx.hold.findUniqueOrThrow({ where: { id }, select: { productId: true, offerId: true } });
-    await tx.product.update({ where: { id: h.productId }, data: { stock: { increment: 1 } } });
+    const h = await tx.hold.findUniqueOrThrow({ where: { id }, select: { productId: true, offerId: true, option: true } });
+    await this.restock(tx, h.productId, h.option, 1);
     if (h.offerId) await tx.liveOffer.updateMany({ where: { id: h.offerId, endsAt: { gt: new Date() } }, data: { unitsLeft: { increment: 1 } } });
   }
 
@@ -420,10 +447,19 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   private async cancelOrderTx(tx: Tx, id: string, from: OrderStatus) {
     const { count } = await tx.order.updateMany({ where: { id, status: from }, data: { status: OrderStatus.CANCELLED } });
     if (!count) return false;
-    const items = await tx.orderItem.findMany({ where: { orderId: id }, select: { productId: true, quantity: true } });
-    for (const i of items) await tx.product.update({ where: { id: i.productId }, data: { stock: { increment: i.quantity } } });
+    const items = await tx.orderItem.findMany({ where: { orderId: id }, select: { productId: true, quantity: true, option: true } });
+    for (const i of items) await this.restock(tx, i.productId, i.option, i.quantity);
     await tx.coupon.updateMany({ where: { orderId: id }, data: { usedAt: null, orderId: null } });
     return true;
+  }
+
+  // Devuelve unidades a su variante y al total. Si esa combinación ya no existe (la tienda rehízo sus variantes), no se repone.
+  private async restock(tx: Tx, productId: string, option: string | null, qty: number) {
+    if (option) {
+      const { count } = await tx.productVariant.updateMany({ where: { productId, label: option }, data: { stock: { increment: qty } } });
+      if (!count && (await tx.productVariant.count({ where: { productId } }))) return;
+    }
+    await tx.product.update({ where: { id: productId }, data: { stock: { increment: qty } } });
   }
 
   private notify(userId: string, payload: Prisma.InputJsonObject) {

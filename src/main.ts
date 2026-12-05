@@ -15,7 +15,7 @@ async function bootstrap() {
   app.use(httpBasics);
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  app.setGlobalPrefix('api/v1');
+  app.setGlobalPrefix('api/v1', { exclude: ['u/:username'] }); // /u/:usuario es la página pública del QR
   app.enableShutdownHooks();
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(',') || ['http://localhost:3000'],

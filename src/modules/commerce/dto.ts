@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, VerificationStatus } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
-  ArrayMaxSize, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 
 const PHONE = /^\+?\d{9,15}$/; // celular peruano (9 dígitos) o con código de país
@@ -22,7 +22,27 @@ export class StoreDto {
   @IsOptional() @Matches(FEE, { message: 'Costo de envío inválido' }) shippingFee?: string | null;
 }
 
-export class ProductDto {
+export class VariantGroupDto {
+  @ApiProperty({ example: 'Color' }) @IsString() @Length(1, 20) name: string;
+  @ApiProperty({ example: ['Rojo', 'Azul'] }) @IsArray() @ArrayMinSize(1) @ArrayMaxSize(12) @IsString({ each: true }) @Length(1, 20, { each: true }) values: string[];
+}
+
+export class VariantStockDto {
+  @ApiProperty({ example: 'Rojo / M' }) @IsString() @Length(1, 70) label: string;
+  @IsInt() @Min(0) @Max(10000) stock: number;
+}
+
+// Comunes a crear y editar: variantes con stock propio y fotos en orden.
+class ProductExtrasDto {
+  @ApiPropertyOptional({ type: [VariantGroupDto], description: 'Hasta 3 grupos (Color, Talla…). [] quita las variantes. Con variantes, stock y options se calculan' })
+  @IsOptional() @IsArray() @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => VariantGroupDto) variantGroups?: VariantGroupDto[];
+  @ApiPropertyOptional({ type: [VariantStockDto], description: 'Stock de cada combinación; la que falte queda en 0' })
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => VariantStockDto) variants?: VariantStockDto[];
+  @ApiPropertyOptional({ description: 'Fotos en orden (la primera es la portada): URL de una foto actual del producto o public_id de una nueva' })
+  @IsOptional() @IsArray() @ArrayMaxSize(6) @IsString({ each: true }) @MaxLength(300, { each: true }) photos?: string[];
+}
+
+export class ProductDto extends ProductExtrasDto {
   @IsString() @Length(2, 80) title: string;
   @IsOptional() @IsString() @MaxLength(1000) description?: string;
   @ApiProperty({ example: '89.90', description: 'Precio en soles con hasta 2 decimales' })
@@ -35,7 +55,7 @@ export class ProductDto {
   @IsOptional() @IsIn(Object.values(ProductStatus)) status?: ProductStatus;
 }
 
-export class UpdateProductDto {
+export class UpdateProductDto extends ProductExtrasDto {
   @IsOptional() @IsString() @Length(2, 80) title?: string;
   @IsOptional() @IsString() @MaxLength(1000) description?: string;
   @IsOptional() @Matches(/^\d{1,7}(\.\d{1,2})?$/, { message: 'Precio inválido' }) price?: string;
@@ -47,7 +67,7 @@ export class UpdateProductDto {
 
 export class HoldDto {
   @IsString() @MaxLength(40) productId: string;
-  @IsOptional() @IsString() @MaxLength(20) option?: string;
+  @IsOptional() @IsString() @MaxLength(70) option?: string;
   @ApiPropertyOptional({ description: 'LIVE desde donde se separa: aplica la oferta relámpago vigente' })
   @IsOptional() @IsString() @MaxLength(40) liveSessionId?: string;
 }

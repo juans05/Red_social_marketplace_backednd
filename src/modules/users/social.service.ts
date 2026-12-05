@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BlockKind, NotificationType, VideoStatus, Visibility } from '@prisma/client';
+import { BlockKind, NotificationType, StoreStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { HIDDEN_OWNER } from '../videos/feed.service';
 
@@ -15,7 +15,8 @@ export class SocialService {
         ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }),
       },
       select: {
-        id: true, username: true, displayName: true, bio: true, avatarUrl: true, createdAt: true,
+        id: true, username: true, displayName: true, bio: true, website: true, avatarUrl: true, createdAt: true,
+        store: { select: { slug: true, name: true, whatsappNumber: true, status: true } },
         _count: { select: { followers: true, following: true } },
       },
     });
@@ -27,9 +28,9 @@ export class SocialService {
       viewerId ? this.prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: viewerId, blockedId: u.id } } }) : null,
       viewerId ? this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: viewerId, friendId: u.id } } }) : null,
     ]);
-    const { _count, ...rest } = u;
+    const { _count, store, ...rest } = u;
     return {
-      ...rest, followers: _count.followers, following: _count.following, videos,
+      ...rest, store: store?.status === StoreStatus.ACTIVE ? { slug: store.slug, name: store.name, whatsappNumber: store.whatsappNumber } : null, followers: _count.followers, following: _count.following, videos,
       isMe: viewerId === u.id, isFollowing: !!follow, followsMe: !!followsMe, isFriend: !!follow && !!followsMe,
       isCloseFriend: !!close, blockedAs: block?.kind ?? null,
     };

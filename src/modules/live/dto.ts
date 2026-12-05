@@ -20,7 +20,7 @@ export class LiveQuery {
 
 export class ProductRefDto {
   @IsString() @MaxLength(40) productId: string;
-  @IsOptional() @IsString() @MaxLength(20) option?: string;
+  @IsOptional() @IsString() @MaxLength(70) option?: string;
 }
 
 export class OfferDto {

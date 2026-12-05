@@ -48,6 +48,7 @@ model User {
   username    String  @unique
   displayName String
   bio         String?
+  website     String?    @db.VarChar(200) // enlace en la bio
   avatarUrl   String?
   isPrivate   Boolean @default(false)
   language    String  @default("es")
@@ -482,7 +483,8 @@ model Product {
   stock       Int           @default(0) // CHECK (stock >= 0) en la migración
   status      ProductStatus @default(DRAFT)
   images      String[]
-  options     String[]      @default([]) // tallas o variantes ("S", "M", "L"). ponytail: un solo stock para todas; tabla de variantes cuando un vendedor lo pida
+  options     String[]      @default([]) // lo que elige el comprador. Con variantes: sus etiquetas ("Rojo / M"); sin ellas, tallas con un solo stock
+  variantGroups Json? // [{ name: "Color", values: ["Rojo","Azul"] }, { name: "Talla", values: ["S","M"] }]
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
@@ -492,9 +494,22 @@ model Product {
   reviews      Review[]
   holds        Hold[]
   offers       LiveOffer[]
+  variants     ProductVariant[]
 
   @@index([storeId, status])
   @@map("products")
+}
+
+// Una combinación (p. ej. "Rojo / M") con su propio stock. Product.stock es la suma: se mueven juntos.
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  label     String  @db.VarChar(70)
+  stock     Int     @default(0) // CHECK (stock >= 0) en la migración
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, label])
+  @@map("product_variants")
 }
 
 // ============================================

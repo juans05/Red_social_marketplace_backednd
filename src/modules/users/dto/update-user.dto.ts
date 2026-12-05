@@ -19,6 +19,12 @@ export class UpdateUserDto {
   @MaxLength(300)
   bio?: string;
 
+  @ApiPropertyOptional({ description: 'Enlace en la bio. Vacío lo quita.' })
+  @IsOptional()
+  @MaxLength(200)
+  @Matches(/^$|^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+([/?#]\S*)?$/i, { message: 'Escribe un enlace válido, por ejemplo mitienda.com' })
+  website?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @Matches(/^\+?[0-9]{7,15}$/)

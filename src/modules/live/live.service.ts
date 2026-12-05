@@ -23,7 +23,9 @@ export const COUPON_GRACE_MINUTES = 30; // al terminar el LIVE el cupón dura lo
 
 
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } satisfies Prisma.UserSelect;
-const PRODUCT_CARD = { id: true, title: true, price: true, currency: true, stock: true, images: true, options: true } satisfies Prisma.ProductSelect;
+const PRODUCT_CARD = {
+  id: true, title: true, price: true, currency: true, stock: true, images: true, options: true, variantGroups: true, variants: { select: { label: true, stock: true } },
+} satisfies Prisma.ProductSelect;
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
 const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS];
 
