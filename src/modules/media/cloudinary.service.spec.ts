@@ -53,7 +53,7 @@ describe('CloudinaryService', () => {
     });
 
     it('rejects and deletes a video that is too long or has no readable duration', async () => {
-      for (const extra of [{ duration: 200 }, {}]) {
+      for (const extra of [{ duration: 301 }, {}]) {
         respond({ ...base, ...extra });
         await expect(svc().verifyUpload('u1', 'video', id)).rejects.toMatchObject({ response: { code: 'MEDIA_INVALID' } });
         expect(calls[1]).toContain('/video/destroy');

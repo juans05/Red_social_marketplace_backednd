@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Ip, Module, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { UserRole } from '@prisma/client';
+import { UserRole, VerificationStatus } from '@prisma/client';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
@@ -152,6 +152,12 @@ class OrdersController {
 @Auth(UserRole.ADMIN)
 class AdminStoresController {
   constructor(private readonly commerce: CommerceService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'Tiendas por estado de verificación, con productos y minutos de LIVE' })
+  list(@Query('status') status?: string) {
+    return this.commerce.adminStores(Object.values(VerificationStatus).includes(status as VerificationStatus) ? (status as VerificationStatus) : undefined);
+  }
 
   @Put(':id/verification')
   @ApiOperation({ summary: 'Aprobar o rechazar una tienda para vender en LIVE (auditado)' })

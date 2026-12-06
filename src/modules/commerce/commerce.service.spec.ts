@@ -108,3 +108,15 @@ describe('CommerceService.sweep', () => {
     expect(increments).toHaveLength(1);
   });
 });
+
+describe('CommerceService.adminStores', () => {
+  it('joins each store with its owner\'s LIVE minutes (0 when the owner has none)', async () => {
+    const prisma = {
+      store: { findMany: async () => [{ id: 's1', owner: { id: 'u1' } }, { id: 's2', owner: { id: 'u2' } }] },
+      creditLedger: { groupBy: async () => [{ userId: 'u1', _sum: { secondsDelta: 7200 } }] },
+    };
+    const svc = new CommerceService(prisma as any, {} as any);
+    const r = await svc.adminStores();
+    expect(r.map((s) => [s.id, s.balanceSeconds])).toEqual([['s1', 7200], ['s2', 0]]);
+  });
+});

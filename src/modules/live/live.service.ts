@@ -20,6 +20,7 @@ export const MIN_CREDIT_SECONDS = 60;
 export const MAX_RESERVE_SECONDS = 4 * 3600; // un LIVE comercial reserva hasta 4 h de saldo
 export const GAME_SECONDS = 15; // 12 s en pantalla + margen por la latencia del video
 export const COUPON_GRACE_MINUTES = 30; // al terminar el LIVE el cupón dura lo que un separado
+export const ABANDON_MS = 15 * 60_000; // cerrar la app deja el LIVE en pausa; si no vuelve en este tiempo, se termina
 
 
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } satisfies Prisma.UserSelect;
@@ -33,6 +34,7 @@ const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS
 export class LiveService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(LiveService.name);
   private timer?: NodeJS.Timeout;
+  private hostGone = new Map<string, number>(); // LIVE → desde cuándo su sala no tiene video
   server?: Namespace; // lo asigna el gateway al iniciar
   private lastChat = new Map<string, number>();
 
@@ -60,6 +62,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const games = await this.prisma.liveGame.findMany({ where: { resolvedAt: null, endsAt: { lt: now } }, select: { id: true } });
     for (const g of games) await this.resolveGame(g.id);
     await this.enforceAudience();
+    await this.endAbandoned(now.getTime());
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
       select: { reservedSeconds: true, liveSession: { select: { id: true, hostId: true, startedAt: true } } },
@@ -74,6 +77,11 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   creditBalance(userId: string, tx: Prisma.TransactionClient = this.prisma) {
     return tx.creditLedger.aggregate({ where: { userId }, _sum: { secondsDelta: true } }).then((r) => r._sum.secondsDelta ?? 0);
+  }
+
+  /** El LIVE que esta persona dejó abierto (preparado o al aire), o null. */
+  async mine(hostId: string) {
+    return (await this.prisma.liveSession.findFirst({ where: { hostId, status: { in: ACTIVE } }, select: { id: true, title: true, status: true, mode: true } })) ?? null;
   }
 
   // LIVE social: cualquiera con correo verificado. LIVE comercial: tienda aprobada y saldo de minutos.
@@ -475,13 +483,35 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Si quien transmite cierra la app (o se le muere) sin pulsar «Terminar», el LIVE queda en pausa (sin video) y seguiría
+  // listado para siempre. Una sala sin nadie publicando video durante ABANDON_MS se da por terminada.
+  async endAbandoned(now = Date.now()) {
+    const lives = await this.prisma.liveSession.findMany({ where: { status: LiveStatus.LIVE }, select: { id: true, hostId: true } });
+    if (!lives.length) return this.hostGone.clear();
+    type Room = { name: string; num_publishers?: number; numPublishers?: number };
+    const r = await this.livekit<{ rooms?: Room[] }>('ListRooms', { names: lives.map((l) => l.id) });
+    if (!r) return; // LiveKit sin configurar o caído: no se adivina
+    const on = new Set((r.rooms ?? []).filter((x) => (x.num_publishers ?? x.numPublishers ?? 0) > 0).map((x) => x.name));
+    for (const l of lives) {
+      if (on.has(l.id)) {
+        this.hostGone.delete(l.id);
+        continue;
+      }
+      const since = this.hostGone.get(l.id) ?? now;
+      this.hostGone.set(l.id, since);
+      if (now - since < ABANDON_MS) continue;
+      this.hostGone.delete(l.id);
+      await this.end(l.hostId, l.id, 'Se cortó la transmisión');
+    }
+  }
+
   // API de administración de LiveKit (Twirp). Sin claves configuradas no hace nada.
-  private async livekit<T>(method: string, body: { room: string; identity?: string }): Promise<T | null> {
+  private async livekit<T>(method: string, body: { room?: string; identity?: string; names?: string[] }): Promise<T | null> {
     const url = this.config.get<string>('LIVEKIT_URL');
     const key = this.config.get<string>('LIVEKIT_API_KEY');
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) return null;
-    const token = new JwtService().sign({ video: { room: body.room, roomAdmin: true } }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
+    const token = new JwtService().sign({ video: { room: body.room, roomAdmin: true, roomList: true } }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
     try {
       const res = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.RoomService/${method}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),

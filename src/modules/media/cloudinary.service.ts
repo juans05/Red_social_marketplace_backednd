@@ -10,7 +10,7 @@ type ResourceType = 'image' | 'video';
 export const MEDIA_RULES: Record<MediaPurpose, { type: ResourceType; formats: string[]; maxBytes: number; maxSeconds?: number }> = {
   avatar: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 5 * 1024 * 1024 },
   cover: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 },
-  video: { type: 'video', formats: ['mp4', 'mov', 'webm'], maxBytes: 100 * 1024 * 1024, maxSeconds: 180 },
+  video: { type: 'video', formats: ['mp4', 'mov', 'webm'], maxBytes: 100 * 1024 * 1024, maxSeconds: 300 },
   product: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 },
   receipt: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 }, // captura del Yape/Plin
 };

@@ -1,6 +1,6 @@
 import { JwtService } from '@nestjs/jwt';
 import { LiveStatus } from '@prisma/client';
-import { LiveService } from './live.service';
+import { ABANDON_MS, LiveService } from './live.service';
 
 const config = (env: Record<string, string>) => ({ get: (k: string) => env[k] });
 const LK = { LIVEKIT_URL: 'wss://x.livekit.cloud', LIVEKIT_API_KEY: 'APIkey', LIVEKIT_API_SECRET: 'secret-secret-secret-secret-1234' };
@@ -105,5 +105,21 @@ describe('LiveService.enforceAudience', () => {
     svc.server = { in: () => ({ fetchSockets: async () => [sock('host'), sock('amiga'), sock('examigo'), sock(null)] }) } as any;
     await svc.enforceAudience();
     expect(kicked).toEqual(['examigo', null]);
+  });
+});
+
+describe('LiveService.endAbandoned', () => {
+  it('ends a LIVE whose room has had no video for ABANDON_MS, keeps the one still publishing', async () => {
+    const prisma = { liveSession: { findMany: async () => [{ id: 'l1', hostId: 'a' }, { id: 'l2', hostId: 'b' }] } };
+    const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+    const ended: string[] = [];
+    svc.end = (async (_h: string, id: string) => ended.push(id)) as any;
+    const f = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rooms: [{ name: 'l1', num_publishers: 1 }] })));
+    await svc.endAbandoned(0);
+    await svc.endAbandoned(ABANDON_MS - 1);
+    expect(ended).toEqual([]);
+    await svc.endAbandoned(ABANDON_MS);
+    expect(ended).toEqual(['l2']);
+    f.mockRestore();
   });
 });

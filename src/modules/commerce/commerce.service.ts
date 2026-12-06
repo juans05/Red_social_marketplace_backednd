@@ -34,7 +34,7 @@ const ORDER_SELECT = {
   },
   store: { select: { id: true, name: true, slug: true, whatsappNumber: true, yapeNumber: true, plinNumber: true, ownerId: true, pickupAddress: true } },
   buyer: { select: { id: true, username: true, displayName: true } },
-  paymentAttempts: { select: { id: true, status: true, evidenceUrl: true, externalReference: true, createdAt: true }, orderBy: { createdAt: 'desc' } },
+  paymentAttempts: { select: { id: true, status: true, evidenceUrl: true, externalReference: true, createdAt: true, reviewedAt: true }, orderBy: { createdAt: 'desc' } },
 } satisfies Prisma.OrderSelect;
 
 @Injectable()
@@ -150,8 +150,27 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const before = await tx.store.findUniqueOrThrow({ where: { id: storeId }, select: { verificationStatus: true } });
       const s = await tx.store.update({ where: { id: storeId }, data: { verificationStatus: status }, select: { id: true, verificationStatus: true, ownerId: true } });
       await tx.auditLog.create({ data: { actorId, action: 'store.verification', entityType: 'store', entityId: storeId, before, after: { verificationStatus: status }, reason, ipAddress: ip } });
+      await tx.notification.create({ data: { userId: s.ownerId, type: NotificationType.SYSTEM, payload: { kind: 'STORE_VERIFICATION', status, reason } } });
       return s;
     });
+  }
+
+  // Panel de moderación: tiendas por estado de verificación, con el saldo de minutos de LIVE de su dueña.
+  // ponytail: tope de 100 por estado; paginar si hay más tiendas en cola.
+  async adminStores(status?: VerificationStatus) {
+    const stores = await this.prisma.store.findMany({
+      where: status ? { verificationStatus: status } : {},
+      orderBy: { createdAt: status === VerificationStatus.PENDING ? 'asc' : 'desc' },
+      take: 100,
+      select: {
+        id: true, name: true, slug: true, verificationStatus: true, yapeNumber: true, plinNumber: true, createdAt: true,
+        pickupAddress: true, deliveryFee: true, shippingFee: true,
+        owner: { select: { id: true, username: true, displayName: true } }, _count: { select: { products: true } },
+      },
+    });
+    const sums = await this.prisma.creditLedger.groupBy({ by: ['userId'], where: { userId: { in: stores.map((s) => s.owner.id) } }, _sum: { secondsDelta: true } });
+    const balance = new Map(sums.map((r) => [r.userId, r._sum.secondsDelta ?? 0]));
+    return stores.map((s) => ({ ...s, balanceSeconds: balance.get(s.owner.id) ?? 0 }));
   }
 
   // ---------- Productos ----------

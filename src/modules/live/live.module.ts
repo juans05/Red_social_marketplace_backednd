@@ -34,6 +34,12 @@ class LiveController {
     return this.live.create(user, dto);
   }
 
+  @Get('lives/mine') @Auth()
+  @ApiOperation({ summary: 'Mi LIVE abierto, si quedó uno (p. ej. la app se cerró sin terminarlo)' })
+  mine(@CurrentUser('id') userId: string) {
+    return this.live.mine(userId);
+  }
+
   @Get('lives/:id') @OptionalAuth()
   detail(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string) {
     return this.live.detail(viewerId ?? null, id);
