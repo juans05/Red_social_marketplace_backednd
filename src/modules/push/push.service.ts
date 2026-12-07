@@ -28,10 +28,12 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
     // Una variable mal pegada (p. ej. solo la primera línea del JSON) apaga el push, no todo el servidor.
     try {
       const sa = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString()) as ServiceAccount;
-      if (!sa.project_id || !sa.client_email || !sa.private_key) throw new Error('le faltan project_id, client_email o private_key');
-      this.sa = sa;
-    } catch (e) {
-      this.log.error(`FIREBASE_SERVICE_ACCOUNT inválida, no se mandan notificaciones push: ${(e as Error).message}`);
+      if (!sa.project_id || !sa.client_email || !sa.private_key) {
+        this.log.error('FIREBASE_SERVICE_ACCOUNT inválida: le faltan project_id, client_email o private_key. No se mandan notificaciones push');
+      } else this.sa = sa;
+    } catch {
+      // Sin el mensaje de JSON.parse: puede citar un trozo del texto, que aquí es una llave privada.
+      this.log.error('FIREBASE_SERVICE_ACCOUNT inválida (JSON mal formado o cortado). No se mandan notificaciones push');
     }
   }
 
