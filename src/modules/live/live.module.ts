@@ -14,13 +14,14 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceModule } from '../commerce/commerce.module';
-import { AnswerDto, CreateLiveDto, GameDto, GrantCreditsDto, LiveQuery, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
+import { AdjustCoinsDto, AnswerDto, CreateLiveDto, GameDto, GiftDto, GrantCreditsDto, LiveQuery, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
 import { LiveService } from './live.service';
+import { WalletService } from './wallet.service';
 
 @ApiTags('LIVE')
 @Controller()
 class LiveController {
-  constructor(private readonly live: LiveService) {}
+  constructor(private readonly live: LiveService, private readonly wallet: WalletService) {}
 
   @Get('lives') @OptionalAuth()
   @ApiOperation({ summary: 'LIVEs al aire ahora' })
@@ -133,6 +134,25 @@ class LiveController {
   grant(@CurrentUser('id') actorId: string, @Body() dto: GrantCreditsDto, @Ip() ip: string) {
     return this.live.grantCredits(actorId, dto.userId, dto.seconds, dto.note, ip);
   }
+
+  @Get('wallet/me') @Auth()
+  @ApiOperation({ summary: 'Mis monedas y puntos, y el catálogo de regalos (sin precios en soles ni dónde comprar: regla de Google Play)' })
+  myWallet(@CurrentUser('id') userId: string) {
+    return this.wallet.me(userId);
+  }
+
+  @Post('lives/:id/gifts') @Auth()
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Mandar un regalo a quien transmite (gasta monedas, suma puntos)' })
+  gift(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: GiftDto) {
+    return this.wallet.sendGift(userId, id, dto.giftId, dto.count);
+  }
+
+  @Post('admin/coins') @Auth(UserRole.ADMIN)
+  @ApiOperation({ summary: 'Cargar o quitar monedas a mano (auditado), mientras no exista la compra en la web' })
+  adjustCoins(@CurrentUser('id') actorId: string, @Body() dto: AdjustCoinsDto, @Ip() ip: string) {
+    return this.wallet.adjust(actorId, dto.username, dto.coins, dto.note, ip);
+  }
 }
 
 // Sala en tiempo real por LIVE: chat, producto en pantalla, ofertas, trivia y espectadores.
@@ -225,6 +245,6 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 @Module({
   imports: [AuthModule, CommerceModule],
   controllers: [LiveController],
-  providers: [LiveService, LiveGateway],
+  providers: [LiveService, WalletService, LiveGateway],
 })
 export class LiveModule {}

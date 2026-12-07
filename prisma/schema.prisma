@@ -78,6 +78,9 @@ model User {
   packagePurchases   PackagePurchase[]
   creditLedger       CreditLedger[]
   creditReservations CreditReservation[]
+  walletEntries      WalletEntry[]
+  giftsSent          LiveGift[]           @relation("GiftSender")
+  giftsReceived      LiveGift[]           @relation("GiftHost")
   chatMessages       ChatMessage[]
   moderationDone     ModerationAction[]   @relation("ModerationActor")
   moderationRecv     ModerationAction[]   @relation("ModerationTarget")
@@ -343,6 +346,7 @@ model LiveSession {
   moderationActions ModerationAction[]
   orders            Order[]
   creditReservation CreditReservation?
+  gifts             LiveGift[]
   offers            LiveOffer[]
   games             LiveGame[]
   holds             Hold[]
@@ -767,6 +771,55 @@ model CreditReservation {
 
   @@index([userId, status])
   @@map("credit_reservations")
+}
+
+// ============================================
+// MONEDAS Y REGALOS
+// ============================================
+
+enum WalletEntryType {
+  PURCHASE // +monedas compradas en la web
+  ADJUSTMENT // ± ajuste del administrador con motivo
+  GIFT // regalo en un LIVE: -monedas a quien regala, +puntos a quien transmite
+}
+
+// Libro inmutable (trigger en la migración): saldo de monedas = SUM(coins), ganancias = SUM(points).
+// Las monedas se compran y se gastan; los puntos los gana quien transmite y se retiran en soles (1 punto = S/ 0,05).
+model WalletEntry {
+  id             String          @id @default(cuid())
+  userId         String
+  type           WalletEntryType
+  coins          Int             @default(0)
+  points         Int             @default(0)
+  referenceType  String // live_gift | admin | coin_purchase
+  referenceId    String
+  idempotencyKey String          @unique
+  note           String?
+  createdById    String?
+  createdAt      DateTime        @default(now())
+  user           User            @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("wallet_entries")
+}
+
+model LiveGift {
+  id            String      @id @default(cuid())
+  liveSessionId String
+  senderId      String
+  hostId        String
+  giftId        String // del catálogo en código (wallet.service.ts)
+  count         Int
+  coins         Int // total gastado
+  createdAt     DateTime    @default(now())
+  liveSession   LiveSession @relation(fields: [liveSessionId], references: [id])
+  sender        User        @relation("GiftSender", fields: [senderId], references: [id])
+  host          User        @relation("GiftHost", fields: [hostId], references: [id])
+
+  @@index([liveSessionId, createdAt])
+  @@index([hostId, createdAt])
+  @@map("live_gifts")
 }
 
 // ============================================

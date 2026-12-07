@@ -59,3 +59,14 @@ export class GrantCreditsDto {
   @IsInt() @Min(-360000) @Max(360000) seconds: number;
   @IsString() @Length(3, 300) note: string;
 }
+
+export class GiftDto {
+  @IsString() @MaxLength(20) giftId: string;
+  @ApiProperty({ enum: [1, 5, 10] }) @IsIn([1, 5, 10]) count: number;
+}
+
+export class AdjustCoinsDto {
+  @IsString() @Length(1, 31) username: string;
+  @IsInt() @Min(-100000) @Max(100000) coins: number;
+  @IsString() @Length(3, 300) note: string;
+}
