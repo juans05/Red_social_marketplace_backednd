@@ -194,8 +194,9 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       ? await this.audience(hostId, l.visibility, 1000)
       : (await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 })).map((f) => f.followerId);
     if (to.length) {
+      const { username: host } = await this.prisma.user.findUniqueOrThrow({ where: { id: hostId }, select: { username: true } });
       await this.prisma.notification.createMany({
-        data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, title: l.title, audience: l.visibility, closeFriends: l.visibility === Visibility.CLOSE_FRIENDS } })),
+        data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, host, title: l.title, audience: l.visibility, closeFriends: l.visibility === Visibility.CLOSE_FRIENDS } })),
       });
     }
     return this.detail(hostId, id);

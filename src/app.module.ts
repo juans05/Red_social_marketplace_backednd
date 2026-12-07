@@ -5,6 +5,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
+import { PushModule } from './modules/push/push.module';
 import { MediaModule } from './modules/media/media.module';
 import { VideosModule } from './modules/videos/videos.module';
 import { ModerationModule } from './modules/moderation/moderation.module';
@@ -29,6 +30,7 @@ import { HealthController } from './health.controller';
     ]),
     PrismaModule,
     AuthModule,
+    PushModule, // antes que UsersModule: /users/me/push-token no debe caer en /users/:username
     UsersModule,
     MediaModule,
     VideosModule,

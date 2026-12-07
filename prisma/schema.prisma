@@ -48,7 +48,7 @@ model User {
   username    String  @unique
   displayName String
   bio         String?
-  website     String?    @db.VarChar(200) // enlace en la bio
+  website     String? @db.VarChar(200) // enlace en la bio
   avatarUrl   String?
   isPrivate   Boolean @default(false)
   language    String  @default("es")
@@ -82,6 +82,7 @@ model User {
   moderationDone     ModerationAction[]   @relation("ModerationActor")
   moderationRecv     ModerationAction[]   @relation("ModerationTarget")
   notifications      Notification[]
+  pushTokens         PushToken[]
   reports            Report[]             @relation("Reporter")
   auditLogs          AuditLog[]
   videoLikes         VideoLike[]
@@ -474,20 +475,20 @@ enum ProductStatus {
 
 // ponytail: sin variantes en el MVP. Agregar tabla product_variants cuando un vendedor real las pida.
 model Product {
-  id          String        @id @default(cuid())
-  storeId     String
-  store       Store         @relation(fields: [storeId], references: [id])
-  title       String
-  description String?
-  price       Decimal       @db.Decimal(12, 2)
-  currency    String        @default("PEN") @db.Char(3)
-  stock       Int           @default(0) // CHECK (stock >= 0) en la migración
-  status      ProductStatus @default(DRAFT)
-  images      String[]
-  options     String[]      @default([]) // lo que elige el comprador. Con variantes: sus etiquetas ("Rojo / M"); sin ellas, tallas con un solo stock
+  id            String        @id @default(cuid())
+  storeId       String
+  store         Store         @relation(fields: [storeId], references: [id])
+  title         String
+  description   String?
+  price         Decimal       @db.Decimal(12, 2)
+  currency      String        @default("PEN") @db.Char(3)
+  stock         Int           @default(0) // CHECK (stock >= 0) en la migración
+  status        ProductStatus @default(DRAFT)
+  images        String[]
+  options       String[]      @default([]) // lo que elige el comprador. Con variantes: sus etiquetas ("Rojo / M"); sin ellas, tallas con un solo stock
   variantGroups Json? // [{ name: "Color", values: ["Rojo","Azul"] }, { name: "Talla", values: ["S","M"] }]
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
 
   liveProducts LiveProduct[]
   cartItems    CartItem[]
@@ -787,11 +788,26 @@ model Notification {
   type      NotificationType
   payload   Json
   readAt    DateTime?
+  pushedAt  DateTime? // ya se mandó como push (o no había a quién): ver PushService
   createdAt DateTime         @default(now())
   user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt, createdAt])
+  @@index([pushedAt, createdAt])
   @@map("notifications")
+}
+
+// Token de Firebase de cada teléfono con la app y sesión iniciada.
+model PushToken {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_tokens")
 }
 
 enum ReportTargetType {

@@ -1,0 +1,49 @@
+// Texto de la notificación push. Es el mismo que muestra la app en Avisos (social.dart, NotificationsScreen._text).
+type P = Record<string, unknown>;
+
+const ORDER: Record<string, string> = {
+  PENDING_PAYMENT: 'Hay un pedido esperando pago',
+  PAYMENT_UNDER_REVIEW: 'Recibiste un comprobante para revisar',
+  PAID: 'La tienda confirmó tu pago',
+  PROCESSING: 'La tienda está preparando tu pedido',
+  SHIPPED: 'Tu pedido va en camino o está listo para recoger',
+  FULFILLED: 'Tu pedido fue entregado',
+  CANCELLED: 'Un pedido fue cancelado',
+};
+
+const reason = (p: P) => (p.reason ? `: ${p.reason}` : '');
+
+export function pushText(type: string, p: P): { title: string; body: string } {
+  switch (type) {
+    case 'NEW_FOLLOWER':
+      return { title: 'Nuevo seguidor', body: `@${p.username} empezó a seguirte` };
+    case 'COMMENT':
+      return { title: 'Nuevo comentario', body: `@${p.username} comentó tu video` };
+    case 'LIVE_STARTED': {
+      const who = p.host ? `@${p.host}` : 'Alguien que sigues';
+      const to = p.audience === 'FRIENDS' ? ' para amigos' : p.audience === 'CLOSE_FRIENDS' ? ' para súper amigos' : '';
+      return { title: `${who} está en vivo${to}`, body: String(p.title ?? 'Entra a mirar') };
+    }
+    case 'ORDER_UPDATED':
+      return { title: 'Tu pedido', body: ORDER[String(p.status)] ?? 'Tu pedido cambió de estado' };
+    case 'MODERATION':
+      if (p.decision === 'APPROVED') {
+        return { title: 'Tu video', body: p.limited ? 'Tu video se publicó con alcance limitado (solo perfil y seguidores)' : 'Tu video fue aprobado y ya está publicado' };
+      }
+      return { title: 'Tu video fue retirado', body: `${p.note ?? ''}${p.suspended ? '. Tu cuenta fue suspendida.' : ''}` };
+    case 'SYSTEM':
+      switch (p.kind) {
+        case 'COMMUNITY_PAYMENT_PENDING':
+          return { title: 'Tu comunidad', body: 'Tienes un pago de membresía por revisar' };
+        case 'COMMUNITY_PAYMENT_APPROVED':
+          return { title: 'Membresía activa', body: 'Ya tienes acceso a la comunidad por 30 días' };
+        case 'COMMUNITY_PAYMENT_REJECTED':
+          return { title: 'Membresía', body: `Rechazaron tu pago de membresía${reason(p)}` };
+        case 'STORE_VERIFICATION':
+          return p.status === 'APPROVED'
+            ? { title: '¡Tu tienda fue aprobada!', body: 'Ya puedes hacer LIVE de venta' }
+            : { title: 'Tu tienda', body: `No fue aprobada para vender en vivo${reason(p)}` };
+      }
+  }
+  return { title: 'Tapza', body: 'Tienes una notificación nueva' };
+}
