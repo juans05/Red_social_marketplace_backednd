@@ -200,13 +200,22 @@ describe('RolesGuard', () => {
     ({ getHandler: () => null, getClass: () => null, switchToHttp: () => ({ getRequest: () => ({ user }) }) }) as unknown as ExecutionContext;
   const guard = new RolesGuard({ getAllAndOverride: () => [UserRole.ADMIN] } as unknown as Reflector);
 
+  afterEach(() => delete process.env.ADMIN_MFA);
+
+  it('sin ADMIN_MFA=required, ADMIN entra sin MFA pero un VIEWER no', () => {
+    expect(guard.canActivate(ctx({ roles: [UserRole.VIEWER] }))).toBe(false);
+    expect(guard.canActivate(ctx({ roles: [UserRole.ADMIN], mfa: false }))).toBe(true);
+  });
+
   it('lets ADMIN through only on an MFA session', () => {
+    process.env.ADMIN_MFA = 'required';
     expect(guard.canActivate(ctx({ roles: [UserRole.VIEWER] }))).toBe(false);
     expect(() => guard.canActivate(ctx({ roles: [UserRole.ADMIN], mfa: false }))).toThrow(ForbiddenException);
     expect(guard.canActivate(ctx({ roles: [UserRole.ADMIN], mfa: true }))).toBe(true);
   });
 
   it('requires MFA from moderators too', () => {
+    process.env.ADMIN_MFA = 'required';
     const mod = new RolesGuard({ getAllAndOverride: () => [UserRole.MODERATOR, UserRole.ADMIN] } as unknown as Reflector);
     expect(() => mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: false }))).toThrow(ForbiddenException);
     expect(mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: true }))).toBe(true);

@@ -16,8 +16,9 @@ export class RolesGuard implements CanActivate {
     const user = context.switchToHttp().getRequest().user;
     const held = required.filter((r) => user?.roles?.includes(r));
     if (!held.length) return false;
-    // Sección 4: ADMIN exige una sesión abierta con MFA; MODERATOR también (retira contenido y sanciona).
-    if (held.every((r) => PRIVILEGED.includes(r)) && !user.mfa) {
+    // Sección 4: ADMIN y MODERATOR con sesión MFA. Apagado por decisión del dueño (2026-12-07) mientras se prueba;
+    // ADMIN_MFA=required en el entorno lo vuelve a exigir. Activarlo antes del lanzamiento.
+    if (process.env.ADMIN_MFA === 'required' && held.every((r) => PRIVILEGED.includes(r)) && !user.mfa) {
       throw new ForbiddenException({
         code: user.mfaEnabledAt ? 'MFA_SESSION_REQUIRED' : 'MFA_ENROLLMENT_REQUIRED',
         message: user.mfaEnabledAt ? 'Inicia sesión con tu código MFA' : 'Activa MFA para usar permisos de administración o moderación',
