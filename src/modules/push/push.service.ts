@@ -24,7 +24,15 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
 
   constructor(private readonly prisma: PrismaService, config: ConfigService) {
     const raw = config.get<string>('FIREBASE_SERVICE_ACCOUNT')?.trim(); // el JSON de la cuenta de servicio, tal cual o en base64
-    if (raw) this.sa = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString());
+    if (!raw) return;
+    // Una variable mal pegada (p. ej. solo la primera línea del JSON) apaga el push, no todo el servidor.
+    try {
+      const sa = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString()) as ServiceAccount;
+      if (!sa.project_id || !sa.client_email || !sa.private_key) throw new Error('le faltan project_id, client_email o private_key');
+      this.sa = sa;
+    } catch (e) {
+      this.log.error(`FIREBASE_SERVICE_ACCOUNT inválida, no se mandan notificaciones push: ${(e as Error).message}`);
+    }
   }
 
   onModuleInit() {
