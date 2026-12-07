@@ -313,10 +313,50 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async cancelHold(userId: string, id: string) {
-    const h = await this.prisma.hold.findFirst({ where: { id, userId, status: HoldStatus.ACTIVE }, select: { id: true } });
+    const h = await this.prisma.hold.findFirst({ where: { id, userId, status: HoldStatus.ACTIVE }, select: { id: true, productId: true, option: true } });
     if (!h) throw new NotFoundException('Separado no encontrado');
     await this.prisma.$transaction((tx) => this.releaseHold(tx, id, HoldStatus.CANCELLED));
-    return { ok: true };
+    return { ok: true, productId: h.productId, option: h.option };
+  }
+
+  // «Comenta y es tuyo»: separa con UNA sola consulta (descuenta talla, producto y oferta, y crea el separado).
+  // Así el producto queda bloqueado milisegundos y no ~1 s, y 20 «lo quiero» a la vez no hacen fila.
+  // Las validaciones (dueña, tope, talla) las hace quien llama antes, con lecturas que no bloquean.
+  // null = no quedaba. ponytail: si una talla tuviera stock y el producto no (no deberían separarse), esa talla
+  // perdería una unidad; Product.stock es la suma de sus tallas, así que no pasa mientras se muevan juntos.
+  async holdNow(a: {
+    userId: string; liveId: string; productId: string; storeId: string; option: string | null; hasVariants: boolean;
+    price: Prisma.Decimal; offer: { id: string; percent: number } | null;
+  }) {
+    const id = `h${randomBytes(12).toString('hex')}`;
+    const offerPrice = a.offer ? discounted(a.price, a.offer.percent) : a.price;
+    const rows = await this.prisma.$queryRaw<
+      { id: string; unitPrice: Prisma.Decimal; expiresAt: Date; offerId: string | null; stock: number; offerUnitsLeft: number | null }[]
+    >`
+      WITH v AS (
+        UPDATE product_variants SET stock = stock - 1
+        WHERE ${a.hasVariants} AND "productId" = ${a.productId} AND label = ${a.option} AND stock > 0
+        RETURNING 1
+      ), p AS (
+        UPDATE products SET stock = stock - 1
+        WHERE id = ${a.productId} AND stock > 0 AND (NOT ${a.hasVariants} OR EXISTS (SELECT 1 FROM v))
+        RETURNING stock
+      ), o AS (
+        UPDATE live_offers SET "unitsLeft" = "unitsLeft" - 1
+        WHERE id = ${a.offer?.id ?? null} AND "unitsLeft" > 0 AND "endsAt" > (now() AT TIME ZONE 'UTC') AND EXISTS (SELECT 1 FROM p)
+        RETURNING id, "unitsLeft"
+      ), ins AS (
+        INSERT INTO holds (id, "userId", "productId", "storeId", option, "unitPrice", "liveSessionId", "offerId", "expiresAt", "createdAt")
+        SELECT ${id}, ${a.userId}, ${a.productId}, ${a.storeId}, ${a.option},
+          CASE WHEN EXISTS (SELECT 1 FROM o) THEN ${offerPrice.toString()}::numeric ELSE ${a.price.toString()}::numeric END,
+          ${a.liveId}, (SELECT id FROM o), (now() AT TIME ZONE 'UTC') + ${Prisma.raw(`interval '${HOLD_MINUTES} minutes'`)}, now() AT TIME ZONE 'UTC'
+        FROM p
+        RETURNING id, "unitPrice", "expiresAt", "offerId"
+      )
+      SELECT ins.*, (SELECT stock FROM p) AS stock, (SELECT "unitsLeft" FROM o) AS "offerUnitsLeft" FROM ins`;
+    const r = rows[0];
+    if (!r) return null;
+    return { hold: { id: r.id, unitPrice: r.unitPrice, expiresAt: r.expiresAt, offerId: r.offerId }, stock: r.stock, offerUnitsLeft: r.offerUnitsLeft };
   }
 
   // Devuelve la unidad al stock (y a la oferta si quedaba vigente). Condicionado al estado: nunca se devuelve dos veces.

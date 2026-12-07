@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { LiveMode, Visibility } from '@prisma/client';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
 
 export class CreateLiveDto {
   @IsString() @Length(3, 80) title: string;
@@ -21,6 +21,18 @@ export class LiveQuery {
 export class ProductRefDto {
   @IsString() @MaxLength(40) productId: string;
   @IsOptional() @IsString() @MaxLength(70) option?: string;
+}
+
+/** Opciones del LIVE que elige quien transmite. Solo se cambia lo que se envía. */
+export class LiveSettingsDto {
+  @ApiProperty({ required: false, description: 'Separar escribiendo «lo quiero», «mío», «separo» o el número del producto' })
+  @IsOptional() @IsBoolean() commentToHold?: boolean;
+  @ApiProperty({ required: false, description: 'Avisar a todos «Alguien separó…» (sin nombre)' })
+  @IsOptional() @IsBoolean() announce?: boolean;
+  @ApiProperty({ required: false, description: 'Comentarios sobre el video para quien mira (apagado: detrás de un botón)' })
+  @IsOptional() @IsBoolean() showChat?: boolean;
+  @ApiProperty({ required: false, description: 'Lista de quién separó encima del video de quien transmite' })
+  @IsOptional() @IsBoolean() showHolds?: boolean;
 }
 
 export class OfferDto {

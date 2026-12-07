@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Ip, Logger, Module, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Ip, Logger, Module, Param, Patch, Post, Query } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -14,7 +14,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceModule } from '../commerce/commerce.module';
-import { AnswerDto, CreateLiveDto, GameDto, GrantCreditsDto, LiveQuery, OfferDto, ProductRefDto } from './dto';
+import { AnswerDto, CreateLiveDto, GameDto, GrantCreditsDto, LiveQuery, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
 import { LiveService } from './live.service';
 
 @ApiTags('LIVE')
@@ -82,6 +82,12 @@ class LiveController {
   @ApiOperation({ summary: 'Para quien transmite: espectadores, separados y pedidos (cifras, sin nombres)' })
   stats(@CurrentUser('id') userId: string, @Param('id') id: string) {
     return this.live.stats(userId, id);
+  }
+
+  @Patch('lives/:id/settings') @Auth()
+  @ApiOperation({ summary: 'Opciones del LIVE (separar comentando, avisos, comentarios): quien mira las recibe al instante' })
+  settings(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: LiveSettingsDto) {
+    return this.live.updateSettings(userId, id, dto);
   }
 
   @Post('lives/:id/pin') @Auth() @HttpCode(200)
@@ -172,8 +178,41 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     const user = await this.user(socket);
     if (!user) return { ok: false, error: 'Inicia sesión para comentar' };
     if (typeof body?.liveId !== 'string' || typeof body.body !== 'string') return { ok: false };
-    const m = await this.live.sendChat(user, body.liveId, body.body);
-    return { ok: !!m };
+    try {
+      const r = await this.live.sendChat(user, body.liveId, body.body);
+      return { ok: !!r, ...(r?.hold && { hold: r.hold }) };
+    } catch (e) {
+      this.log.warn(e);
+      return { ok: false, error: 'No se pudo separar. Inténtalo de nuevo' };
+    }
+  }
+
+  // Talla elegida en el aviso «¿Qué talla?» de «Comenta y es tuyo».
+  @SubscribeMessage('hold')
+  async hold(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; productId?: string; option?: string }) {
+    const user = await this.user(socket);
+    if (!user) return { ok: false, error: 'Inicia sesión para separar' };
+    if (typeof body?.liveId !== 'string' || typeof body.productId !== 'string') return { ok: false };
+    const option = typeof body.option === 'string' ? body.option.slice(0, 70) : undefined;
+    try {
+      if (!(await this.live.canWatch(user.id, body.liveId))) return { ok: false };
+      return { ok: true, hold: await this.live.quickHold(user.id, body.liveId, body.productId.slice(0, 40), option) };
+    } catch (e) {
+      this.log.warn(e);
+      return { ok: false, error: 'No se pudo separar. Inténtalo de nuevo' };
+    }
+  }
+
+  // «Deshacer» del aviso «¡Es tuyo!».
+  @SubscribeMessage('unhold')
+  async unhold(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; holdId?: string }) {
+    const user = await this.user(socket);
+    if (!user || typeof body?.liveId !== 'string' || typeof body.holdId !== 'string') return { ok: false };
+    try {
+      return await this.live.unhold(user.id, body.liveId, body.holdId.slice(0, 40));
+    } catch {
+      return { ok: false };
+    }
   }
 
   handleDisconnect(socket: Socket) {

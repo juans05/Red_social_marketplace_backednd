@@ -332,6 +332,7 @@ model LiveSession {
   endedAt       DateTime?
   failureReason String?
   peakViewers   Int       @default(0)
+  settings      Json? // opciones de quien transmite (separar comentando, avisos…); null = valores por defecto
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -12,8 +12,10 @@ import { Namespace } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceService } from '../commerce/commerce.service';
-import { discounted } from '../commerce/pricing';
-import { CreateLiveDto, GameDto, OfferDto, ProductRefDto } from './dto';
+import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, discounted } from '../commerce/pricing';
+import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
+import { HoldGate } from './gate';
+import { matchOption, parseHoldIntent } from './intent';
 import { HIDDEN_OWNER } from '../videos/feed.service';
 
 export const MIN_CREDIT_SECONDS = 60;
@@ -28,6 +30,22 @@ const PRODUCT_CARD = {
   id: true, title: true, price: true, currency: true, stock: true, images: true, options: true, variantGroups: true, variants: { select: { label: true, stock: true } },
 } satisfies Prisma.ProductSelect;
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
+
+// Opciones del LIVE (botón ⋯ de quien transmite). Lo nuevo viene encendido; lo que más tapa el video, apagado.
+export type LiveSettings = { commentToHold: boolean; announce: boolean; showChat: boolean; showHolds: boolean };
+export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, announce: true, showChat: true, showHolds: false };
+const settingsOf = (j: Prisma.JsonValue | null | undefined): LiveSettings => ({
+  ...DEFAULT_SETTINGS,
+  ...(j && typeof j === 'object' && !Array.isArray(j) ? (j as Partial<LiveSettings>) : {}),
+});
+
+/** Respuesta privada a quien escribió «lo quiero» (va en el ack del chat, solo la recibe esa persona). */
+export type HoldReply =
+  | { status: 'HELD'; product: { id: string; title: string }; option: string | null; hold: { id: string; unitPrice: Prisma.Decimal; expiresAt: Date; offerId: string | null } }
+  | { status: 'CHOOSE'; product: { id: string; title: string }; options: { label: string; stock: number }[] }
+  | { status: 'SOLD_OUT' | 'ALREADY' | 'LIMIT' | 'OWN'; product: { id: string; title: string } }
+  | { status: 'NO_PRODUCT' | 'NOT_FOUND' };
+const withCode = <T extends { id: string }>(p: T, ids: string[]) => ({ ...p, code: ids.indexOf(p.id) + 1 || null });
 const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS];
 
 @Injectable()
@@ -35,6 +53,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(LiveService.name);
   private timer?: NodeJS.Timeout;
   private hostGone = new Map<string, number>(); // LIVE → desde cuándo su sala no tiene video
+  private codes = new Map<string, { at: number; ids: string[] }>(); // tienda → productos en orden de creación
+  private gate!: HoldGate;
+  // ponytail: pedidos en curso de esta instancia; con varias réplicas sin Redis, dos pedidos simultáneos de la misma persona podrían pasar.
+  private inflight = new Set<string>();
   server?: Namespace; // lo asigna el gateway al iniciar
   private lastChat = new Map<string, number>();
 
@@ -45,10 +67,14 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
+    this.gate = new HoldGate(this.config.get<string>('REDIS_URL'), HOLD_MINUTES * 60);
     if (process.env.NODE_ENV === 'test') return;
     this.timer = setInterval(() => this.sweep().catch((e) => this.log.error(e)), 15_000);
   }
-  onModuleDestroy() { clearInterval(this.timer); }
+  onModuleDestroy() {
+    clearInterval(this.timer);
+    this.gate?.close();
+  }
 
   emit(liveId: string, event: string, data: unknown) {
     this.server?.to(liveId).emit(event, data);
@@ -141,7 +167,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async hostLive(hostId: string, id: string) {
-    const l = await this.prisma.liveSession.findFirst({ where: { id, hostId }, select: { id: true, status: true, mode: true, storeId: true, startedAt: true, title: true, visibility: true } });
+    const l = await this.prisma.liveSession.findFirst({ where: { id, hostId }, select: { id: true, status: true, mode: true, storeId: true, startedAt: true, title: true, visibility: true, settings: true } });
     if (!l) throw new NotFoundException('LIVE no encontrado');
     return l;
   }
@@ -257,7 +283,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const l = await this.prisma.liveSession.findFirst({
       where: { id, host: { status: { notIn: HIDDEN_OWNER } } },
       select: {
-        id: true, title: true, description: true, mode: true, visibility: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD },
+        id: true, title: true, description: true, mode: true, visibility: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD }, settings: true,
         store: { select: { id: true, name: true, slug: true, whatsappNumber: true } },
         products: { where: { pinnedAt: { not: null } }, select: { product: { select: PRODUCT_CARD } } },
         offers: { where: { endsAt: { gt: now } }, take: 1, orderBy: { createdAt: 'desc' }, select: { id: true, percent: true, units: true, unitsLeft: true, endsAt: true, product: { select: PRODUCT_CARD } } },
@@ -265,14 +291,16 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       },
     });
     if (!l) throw new NotFoundException('LIVE no encontrado');
-    const { products, offers, games, hostId, ...rest } = l;
+    const { products, offers, games, hostId, settings, ...rest } = l;
+    const ids = l.store ? await this.productCodes(l.store.id) : [];
     const game = games[0] ?? null;
     const myChoice = game && viewerId ? (await this.prisma.liveGameAnswer.findUnique({ where: { gameId_userId: { gameId: game.id, userId: viewerId } } }))?.choice ?? null : null;
     return {
       ...rest,
       isHost: viewerId === hostId,
       viewers: this.viewers(id),
-      pinned: products[0]?.product ?? null,
+      settings: settingsOf(settings),
+      pinned: products[0] ? withCode(products[0].product, ids) : null,
       offer: offers[0] ? offerView(offers[0]) : null,
       game: game && { ...game, myChoice },
     };
@@ -292,26 +320,32 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { storeId: true } });
     if (!l?.storeId) return [];
     const now = new Date();
-    const [products, shown, offer] = await Promise.all([
+    const [products, shown, offer, ids] = await Promise.all([
       this.prisma.product.findMany({ where: { storeId: l.storeId, status: ProductStatus.ACTIVE }, orderBy: { createdAt: 'desc' }, select: PRODUCT_CARD }),
       this.prisma.liveProduct.findMany({ where: { liveSessionId: id }, select: { productId: true, pinnedAt: true } }),
       this.prisma.liveOffer.findFirst({ where: { liveSessionId: id, endsAt: { gt: now } }, select: { productId: true, percent: true, unitsLeft: true, endsAt: true } }),
+      this.productCodes(l.storeId),
     ]);
     const state = (pid: string) =>
       offer?.productId === pid ? 'OFFER' : shown.find((s) => s.productId === pid)?.pinnedAt ? 'ON_SCREEN' : shown.some((s) => s.productId === pid) ? 'SHOWN' : 'UPCOMING';
     const rank: Record<string, number> = { OFFER: 0, ON_SCREEN: 1, UPCOMING: 2, SHOWN: 3 };
     return products
-      .map((p) => ({ ...p, state: state(p.id), ...(offer?.productId === p.id && { offerPrice: discounted(p.price, offer.percent), offerPercent: offer.percent, offerEndsAt: offer.endsAt }) }))
+      .map((p) => ({ ...withCode(p, ids), state: state(p.id), ...(offer?.productId === p.id && { offerPrice: discounted(p.price, offer.percent), offerPercent: offer.percent, offerEndsAt: offer.endsAt }) }))
       .sort((a, b) => rank[a.state] - rank[b.state]);
   }
 
   // Para quien transmite: cifras agregadas, sin nombres.
   async stats(hostId: string, id: string) {
     const l = await this.hostLive(hostId, id);
-    const [held, orders, reservation] = await Promise.all([
+    const [held, orders, reservation, recent] = await Promise.all([
       this.prisma.hold.groupBy({ by: ['productId'], where: { liveSessionId: id, status: { in: [HoldStatus.ACTIVE, HoldStatus.ORDERED] } }, _count: { _all: true } }),
       this.prisma.order.count({ where: { liveSessionId: id } }),
       this.prisma.creditReservation.findUnique({ where: { liveSessionId: id }, select: { reservedSeconds: true } }),
+      // Solo quien transmite ve quién separó qué (para atenderlo); en la sala nunca se muestra.
+      this.prisma.hold.findMany({
+        where: { liveSessionId: id, status: { in: [HoldStatus.ACTIVE, HoldStatus.ORDERED] } }, orderBy: { createdAt: 'desc' }, take: 30,
+        select: { id: true, option: true, status: true, createdAt: true, user: { select: { username: true } }, product: { select: { title: true } } },
+      }),
     ]);
     const elapsed = l.startedAt ? Math.floor((Date.now() - l.startedAt.getTime()) / 1000) : 0;
     return {
@@ -320,28 +354,129 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       heldByProduct: Object.fromEntries(held.map((h) => [h.productId, h._count._all])),
       orders,
       secondsLeft: reservation ? Math.max(0, reservation.reservedSeconds - elapsed) : null,
+      recent,
     };
   }
 
   // ---------- Interacción ----------
 
   // Chat en vivo. Mensajes cortos, uno cada 1.5 s por persona; si quien transmite te bloqueó, no se publica.
-  async sendChat(user: { id: string }, id: string, body: string) {
+  // «Comenta y es tuyo»: si el comentario es un «lo quiero» (y la opción está encendida), separa en vez de publicarlo,
+  // así nadie ve quién separó. La respuesta va solo a quien escribió.
+  async sendChat(user: { id: string }, id: string, body: string): Promise<{ chat?: unknown; hold?: HoldReply } | null> {
     const text = body.trim().slice(0, 200);
     if (!text) return null;
     const last = this.lastChat.get(user.id) ?? 0;
     if (Date.now() - last < 1500) return null;
     this.lastChat.set(user.id, Date.now());
-    const l = await this.prisma.liveSession.findFirst({
-      where: { id, status: LiveStatus.LIVE, host: { blocking: { none: { blockedId: user.id } } } }, select: { id: true },
-    });
-    if (!l || !(await this.canWatch(user.id, id))) return null;
+    const [l, canWatch] = await Promise.all([
+      this.prisma.liveSession.findFirst({
+        where: { id, status: LiveStatus.LIVE, host: { blocking: { none: { blockedId: user.id } } } },
+        select: { id: true, hostId: true, mode: true, storeId: true, settings: true, products: { where: { pinnedAt: { not: null } }, select: { productId: true } } },
+      }),
+      this.canWatch(user.id, id),
+    ]);
+    if (!l || !canWatch) return null;
+    const s = settingsOf(l.settings);
+    // Quien transmite siempre conversa: su «2» es una respuesta, no un pedido.
+    const intent = l.mode === LiveMode.COMMERCE && l.storeId && s.commentToHold && l.hostId !== user.id ? parseHoldIntent(text) : null;
+    if (intent && l.storeId) {
+      const ids = intent.code ? await this.productCodes(l.storeId) : [];
+      const productId = intent.code ? ids[intent.code - 1] : l.products[0]?.productId;
+      if (!productId) return { hold: { status: 'NO_PRODUCT' } };
+      return { hold: await this.quickHold(user.id, id, productId, intent.option) };
+    }
     const m = await this.prisma.chatMessage.create({
       data: { liveSessionId: id, userId: user.id, body: text },
       select: { id: true, body: true, createdAt: true, user: { select: USER_CARD } },
     });
     this.emit(id, 'chat', m);
-    return m;
+    return { chat: m };
+  }
+
+  /**
+   * Separar al instante (comentario o talla elegida en el aviso). Lecturas en paralelo sin bloquear, portero en Redis
+   * (los que no alcanzan no llegan a Postgres) y una sola consulta que separa. La sala ve el stock nuevo y, si la
+   * vendedora lo tiene encendido, «Alguien separó» sin nombre.
+   */
+  async quickHold(userId: string, id: string, productId: string, written?: string): Promise<HoldReply> {
+    // Marca antes de leer: un segundo pedido de la misma persona no puede leer «aún no tiene» mientras corre el primero.
+    const key = `${userId}:${productId}`;
+    if (this.inflight.has(key)) return { status: 'ALREADY', product: { id: productId, title: '' } };
+    this.inflight.add(key);
+    try {
+      return await this.quickHoldOnce(userId, id, productId, written);
+    } finally {
+      this.inflight.delete(key);
+    }
+  }
+
+  private async quickHoldOnce(userId: string, id: string, productId: string, written?: string): Promise<HoldReply> {
+    const [l, p, active, mine, offer] = await Promise.all([
+      this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE, mode: LiveMode.COMMERCE }, select: { storeId: true, settings: true } }),
+      this.prisma.product.findFirst({
+        where: { id: productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
+        select: { id: true, title: true, price: true, stock: true, storeId: true, options: true, store: { select: { ownerId: true } }, variants: { select: { label: true, stock: true } } },
+      }),
+      this.prisma.hold.count({ where: { userId, status: HoldStatus.ACTIVE } }),
+      this.prisma.hold.count({ where: { userId, productId, liveSessionId: id, status: HoldStatus.ACTIVE } }),
+      this.prisma.liveOffer.findFirst({ where: { liveSessionId: id, productId, endsAt: { gt: new Date() }, unitsLeft: { gt: 0 } }, select: { id: true, percent: true } }),
+    ]);
+    if (!l || !p || p.storeId !== l.storeId) return { status: 'NOT_FOUND' }; // solo productos de la tienda de este LIVE al aire
+    const product = { id: p.id, title: p.title };
+    if (p.store.ownerId === userId) return { status: 'OWN', product };
+    if (mine) return { status: 'ALREADY', product }; // 1 unidad del mismo producto por persona al comentar
+    if (active >= MAX_ACTIVE_HOLDS) return { status: 'LIMIT', product };
+    const stockOf = (label: string) => (p.variants.length ? p.variants.find((v) => v.label === label)?.stock ?? 0 : p.stock);
+    let option: string | null = null;
+    if (p.options.length) {
+      option = matchOption(written, p.options);
+      if (!option) return { status: 'CHOOSE', product, options: p.options.map((label) => ({ label, stock: stockOf(label) })) };
+    }
+    const gate = await this.gate.take(id, p.id, option, userId, async () => (option ? stockOf(option) : p.stock));
+    if (gate !== 'PASS') return { status: gate, product };
+    let r: Awaited<ReturnType<CommerceService['holdNow']>>;
+    try {
+      r = await this.commerce.holdNow({ userId, liveId: id, productId: p.id, storeId: p.storeId, option, hasVariants: p.variants.length > 0, price: p.price, offer });
+    } catch (e) {
+      await this.gate.undo(id, p.id, option, userId);
+      throw e;
+    }
+    if (!r) {
+      await this.gate.undo(id, p.id, option, userId, true);
+      return { status: 'SOLD_OUT', product };
+    }
+    this.emit(id, 'stock', { productId: p.id, stock: r.stock, ...(r.offerUnitsLeft != null && { offerUnitsLeft: r.offerUnitsLeft }) });
+    if (settingsOf(l.settings).announce) this.emit(id, 'held', { productId: p.id, title: p.title, stock: r.stock });
+    return { status: 'HELD', product, option, hold: r.hold };
+  }
+
+  /** «Deshacer» del aviso «¡Es tuyo!»: devuelve la unidad al instante. */
+  async unhold(userId: string, id: string, holdId: string) {
+    const r = await this.commerce.cancelHold(userId, holdId);
+    await this.gate.undo(id, r.productId, r.option, userId);
+    const p = await this.prisma.product.findUnique({ where: { id: r.productId }, select: { stock: true } });
+    this.emit(id, 'stock', { productId: r.productId, stock: p?.stock ?? 0 });
+    return { ok: true };
+  }
+
+  async updateSettings(hostId: string, id: string, dto: LiveSettingsDto) {
+    const l = await this.hostLive(hostId, id);
+    const settings = { ...settingsOf(l.settings), ...dto };
+    await this.prisma.liveSession.update({ where: { id }, data: { settings } });
+    this.emit(id, 'settings', settings);
+    return settings;
+  }
+
+  // Número de cada producto en la tienda («lo quiero 3»): orden de creación, así no cambia en pleno LIVE.
+  // ponytail: caché de 60 s por instancia; un producto nuevo aparece con el siguiente número al minuto.
+  private async productCodes(storeId: string) {
+    const c = this.codes.get(storeId);
+    if (c && Date.now() - c.at < 60_000) return c.ids;
+    const rows = await this.prisma.product.findMany({ where: { storeId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true } });
+    const ids = rows.map((r) => r.id);
+    this.codes.set(storeId, { at: Date.now(), ids });
+    return ids;
   }
 
   async removeChat(hostId: string, id: string, messageId: string) {
@@ -375,8 +510,9 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
         update: { pinnedAt: new Date() },
       }),
     ]);
-    this.emit(id, 'pinned', product);
-    return product;
+    const pinned = withCode(product, await this.productCodes(l.storeId));
+    this.emit(id, 'pinned', pinned);
+    return pinned;
   }
 
   // Oferta relámpago: una a la vez. El producto pasa a pantalla y el descuento vale para lo que se separe en ese tiempo.
