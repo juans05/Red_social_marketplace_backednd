@@ -44,7 +44,7 @@ export type HoldReply =
   | { status: 'HELD'; product: { id: string; title: string }; option: string | null; hold: { id: string; unitPrice: Prisma.Decimal; expiresAt: Date; offerId: string | null } }
   | { status: 'CHOOSE'; product: { id: string; title: string }; options: { label: string; stock: number }[] }
   | { status: 'SOLD_OUT' | 'ALREADY' | 'LIMIT' | 'OWN'; product: { id: string; title: string } }
-  | { status: 'NO_PRODUCT' | 'NOT_FOUND' };
+  | { status: 'NO_PRODUCT' | 'NOT_FOUND' | 'BUSY' };
 const withCode = <T extends { id: string }>(p: T, ids: string[]) => ({ ...p, code: ids.indexOf(p.id) + 1 || null });
 const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS];
 
@@ -55,8 +55,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   private hostGone = new Map<string, number>(); // LIVE → desde cuándo su sala no tiene video
   private codes = new Map<string, { at: number; ids: string[] }>(); // tienda → productos en orden de creación
   private gate!: HoldGate;
-  // ponytail: pedidos en curso de esta instancia; con varias réplicas sin Redis, dos pedidos simultáneos de la misma persona podrían pasar.
+  // Un pedido a la vez por persona: así el tope de 10 y «1 por producto» no se saltan con pedidos simultáneos.
+  // ponytail: vive en memoria de esta instancia; con varias réplicas, pasarlo a un candado en Redis.
   private inflight = new Set<string>();
+  private lastHold = new Map<string, number>();
   server?: Namespace; // lo asigna el gateway al iniciar
   private lastChat = new Map<string, number>();
 
@@ -401,14 +403,21 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
    */
   async quickHold(userId: string, id: string, productId: string, written?: string): Promise<HoldReply> {
     // Marca antes de leer: un segundo pedido de la misma persona no puede leer «aún no tiene» mientras corre el primero.
-    const key = `${userId}:${productId}`;
-    if (this.inflight.has(key)) return { status: 'ALREADY', product: { id: productId, title: '' } };
-    this.inflight.add(key);
+    if (this.inflight.has(userId)) return { status: 'BUSY' };
+    this.inflight.add(userId);
     try {
       return await this.quickHoldOnce(userId, id, productId, written);
     } finally {
-      this.inflight.delete(key);
+      this.inflight.delete(userId);
     }
+  }
+
+  /** Elegir talla por el socket: como mucho un pedido cada 0,5 s por persona (el chat ya tiene su 1,5 s). */
+  holdAllowed(userId: string) {
+    const now = Date.now();
+    if (now - (this.lastHold.get(userId) ?? 0) < 500) return false;
+    this.lastHold.set(userId, now);
+    return true;
   }
 
   private async quickHoldOnce(userId: string, id: string, productId: string, written?: string): Promise<HoldReply> {

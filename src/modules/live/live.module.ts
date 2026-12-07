@@ -195,6 +195,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     if (typeof body?.liveId !== 'string' || typeof body.productId !== 'string') return { ok: false };
     const option = typeof body.option === 'string' ? body.option.slice(0, 70) : undefined;
     try {
+      if (!this.live.holdAllowed(user.id)) return { ok: true, hold: { status: 'BUSY' } };
       if (!(await this.live.canWatch(user.id, body.liveId))) return { ok: false };
       return { ok: true, hold: await this.live.quickHold(user.id, body.liveId, body.productId.slice(0, 40), option) };
     } catch (e) {

@@ -77,6 +77,15 @@ run('«Comenta y es tuyo» con 20 personas a la vez', () => {
     expect((await prisma.product.findUniqueOrThrow({ where: { id: p.id } })).stock).toBe(1);
   });
 
+  it('con 9 separados, 5 pedidos simultáneos de productos distintos no pasan el tope de 10', async () => {
+    const storeId = (globalThis as { storeId?: string }).storeId!;
+    const u = users[19];
+    for (let i = 0; i < 9; i++) expect((await live.quickHold(u, liveId, (await product(storeId, 5)).id)).status).toBe('HELD');
+    const others = await Promise.all(Array.from({ length: 5 }, () => product(storeId, 5)));
+    await Promise.all(others.map((p) => live.quickHold(u, liveId, p.id)));
+    expect(await prisma.hold.count({ where: { userId: u, status: HoldStatus.ACTIVE } })).toBe(10);
+  });
+
   it('deshacer devuelve la unidad y se puede volver a separar', async () => {
     const p = await product((globalThis as { storeId?: string }).storeId!, 1);
     const r = await live.quickHold(users[2], liveId, p.id);
