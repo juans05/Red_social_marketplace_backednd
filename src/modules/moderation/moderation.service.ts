@@ -56,14 +56,15 @@ export class ModerationService {
     return { message: 'Gracias. Revisaremos la denuncia' };
   }
 
-  // Cola de revisión: primero lo denunciado (lo que más daño puede hacer), luego por antigüedad.
+  // Cola de revisión: lo denunciado primero, luego lo que espera aprobación y al final lo ya publicado
+  // que nadie revisó todavía (se aprueba para sacarlo de la cola o se retira).
   async queue() {
     const videos = await this.prisma.video.findMany({
-      where: { status: VideoStatus.PENDING_REVIEW, deletedAt: null },
-      orderBy: { createdAt: 'asc' },
+      where: { deletedAt: null, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] },
+      orderBy: [{ status: 'asc' }, { createdAt: 'asc' }], // el enum ordena PENDING_REVIEW antes que READY
       take: 100,
       select: {
-        id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
+        id: true, status: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
         reviewFlags: true, rightsDeclaredAt: true, reviewedAt: true, createdAt: true,
         owner: { select: { id: true, username: true, displayName: true, createdAt: true } },
       },
@@ -81,18 +82,23 @@ export class ModerationService {
   async approve(actorId: string, id: string, dto: ApproveDto, ip: string) {
     const video = await this.prisma.$transaction(async (tx) => {
       // Condicional: si dos moderadores deciden a la vez, solo gana uno.
+      const unreviewed = { id, deletedAt: null, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] };
+      const before = await tx.video.findFirst({ where: unreviewed, select: { status: true } });
       const { count } = await tx.video.updateMany({
-        where: { id, status: VideoStatus.PENDING_REVIEW, deletedAt: null },
+        where: unreviewed,
         data: { status: VideoStatus.READY, limited: dto.limited ?? false, reviewedById: actorId, reviewedAt: new Date(), reviewNote: null },
       });
-      if (!count) throw new NotFoundException('El video no está pendiente de revisión');
+      if (!before || !count) throw new NotFoundException('El video no está pendiente de revisión');
       await tx.report.updateMany({
         where: { targetType: ReportTargetType.VIDEO, targetId: id, status: { in: OPEN } },
         data: { status: ReportStatus.DISMISSED, resolvedById: actorId, resolvedAt: new Date() },
       });
       const v = await tx.video.findUniqueOrThrow({ where: { id }, select: { id: true, ownerId: true } });
       await tx.auditLog.create({ data: { actorId, action: 'video.approve', entityType: 'video', entityId: id, after: { status: VideoStatus.READY, limited: dto.limited ?? false }, reason: dto.note, ipAddress: ip } });
-      await tx.notification.create({ data: { userId: v.ownerId, type: NotificationType.MODERATION, payload: { videoId: id, decision: 'APPROVED', limited: dto.limited ?? false } } });
+      // Si ya estaba publicado no hay nada que avisar (salvo que quede limitado).
+      if (before.status === VideoStatus.PENDING_REVIEW || dto.limited) {
+        await tx.notification.create({ data: { userId: v.ownerId, type: NotificationType.MODERATION, payload: { videoId: id, decision: 'APPROVED', limited: dto.limited ?? false } } });
+      }
       return v;
     });
     return { id: video.id, status: VideoStatus.READY, limited: dto.limited ?? false };

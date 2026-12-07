@@ -65,6 +65,7 @@ export class VideosService {
       );
     }
     const urls = this.cloudinary.videoUrls(video);
+    const reviewFlags = contentFlags(dto.caption, dto.tags);
     try {
       return await this.prisma.video.create({
         data: {
@@ -79,9 +80,10 @@ export class VideosService {
           visibility: dto.visibility ?? Visibility.PUBLIC,
           fingerprint,
           rightsDeclaredAt: new Date(),
-          reviewFlags: contentFlags(dto.caption, dto.tags),
-          // Nada es visible hasta que un moderador lo apruebe (derechos de autor y normas de comunidad).
-          status: VideoStatus.PENDING_REVIEW,
+          reviewFlags,
+          // Se publica al toque y moderación lo revisa después (puede retirarlo). Solo espera aprobación
+          // si el texto tiene pistas de contenido ajeno o enlaces.
+          status: reviewFlags.length ? VideoStatus.PENDING_REVIEW : VideoStatus.READY,
         },
         select: VIDEO_SELECT,
       });
