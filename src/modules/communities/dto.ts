@@ -1,5 +1,6 @@
 import { EventKind, PostCategory } from '@prisma/client';
-import { IsBoolean, IsISO8601, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsBoolean, IsEmail, IsISO8601, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 
 const PHONE = /^\+?\d{9,15}$/;
 
@@ -66,4 +67,24 @@ export class EventDto {
   @IsIn(Object.values(EventKind)) kind: EventKind;
   @IsISO8601() startsAt: string;
   @IsOptional() @IsInt() @Min(15) @Max(600) durationMinutes?: number;
+}
+
+export class CulqiKeysDto {
+  @IsString() @Matches(/^pk_(test|live)_\w{6,}$/, { message: 'Llave pública inválida' }) publicKey: string;
+  @IsString() @Matches(/^sk_(test|live)_\w{6,}$/, { message: 'Llave secreta inválida' }) secretKey: string;
+}
+
+class Auth3dsDto {
+  @IsOptional() @IsString() @MaxLength(10) eci?: string;
+  @IsOptional() @IsString() @MaxLength(200) xid?: string;
+  @IsOptional() @IsString() @MaxLength(200) cavv?: string;
+  @IsOptional() @IsString() @MaxLength(20) protocolVersion?: string;
+  @IsOptional() @IsString() @MaxLength(100) directoryServerTransactionId?: string;
+}
+
+export class CulqiChargeDto {
+  @Matches(/^(tkn|ype)_\w{6,}$/, { message: 'Token de Culqi inválido' }) tokenId: string;
+  @IsEmail() @MaxLength(200) email: string;
+  @IsOptional() @IsString() @MaxLength(100) device?: string;
+  @IsOptional() @ValidateNested() @Type(() => Auth3dsDto) auth3ds?: Auth3dsDto;
 }

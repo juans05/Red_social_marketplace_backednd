@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Module, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Module, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Request } from 'express';
+import { UserRole } from '@prisma/client';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Auth } from '../auth/decorators/auth.decorator';
@@ -7,7 +9,8 @@ import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommunitiesService } from './communities.service';
-import { CommentDto, CommunityDto, CommunityPaymentDto, CourseDto, EventDto, LessonDto, ListQuery, MembershipDto, PaymentReviewDto, PostDto, PostsQuery } from './dto';
+import { CulqiService } from './culqi.service';
+import { CommentDto, CommunityDto, CommunityPaymentDto, CulqiChargeDto, CulqiKeysDto, CourseDto, EventDto, LessonDto, ListQuery, MembershipDto, PaymentReviewDto, PostDto, PostsQuery } from './dto';
 
 @ApiTags('Comunidades')
 @Controller()
@@ -110,9 +113,50 @@ class CommunitiesController {
   unrsvp(@CurrentUser('id') me: string, @Param('id') id: string) { return this.c.rsvp(me, id, false); }
 }
 
+const base = (req: Request) => `${req.protocol}://${req.get('host')}/api/v1`;
+
+// Pago de membresías con la cuenta Culqi del dueño (tarjeta y Yape). Ver culqi.service.ts.
+@ApiTags('Comunidades')
+@Controller()
+class CulqiController {
+  constructor(private readonly culqi: CulqiService) {}
+
+  @Put('communities/:id/culqi') @Auth()
+  @ApiOperation({ summary: 'Dueño: conectar su cuenta Culqi (llaves del CulqiPanel; la secreta se guarda cifrada)' })
+  setKeys(@CurrentUser('id') me: string, @Param('id') id: string, @Body() dto: CulqiKeysDto) { return this.culqi.setKeys(me, id, dto); }
+
+  @Delete('communities/:id/culqi') @Auth()
+  removeKeys(@CurrentUser('id') me: string, @Param('id') id: string) { return this.culqi.setKeys(me, id, null); }
+
+  @Post('communities/:id/culqi/checkout') @Auth() @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Miembro: URL de la página de pago (30 min) para abrir dentro de la app' })
+  checkout(@CurrentUser('id') me: string, @Param('id') id: string, @Req() req: Request) { return this.culqi.checkout(me, id, base(req)); }
+
+  // La página se abre en un WebView sin sesión: la autoriza el token firmado de la URL.
+  // Sin la CSP estricta de la API: el checkout de Culqi carga sus propios scripts, estilos y marcos.
+  @Get('pay/culqi/:token')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Content-Security-Policy', "frame-ancestors 'none'")
+  @Header('Cache-Control', 'no-store')
+  page(@Param('token') token: string, @Req() req: Request) { return this.culqi.page(token, `${base(req)}/pay/culqi/${token}`); }
+
+  @Post('pay/culqi/:token/charge') @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  charge(@Param('token') token: string, @Body() dto: CulqiChargeDto) { return this.culqi.charge(token, dto); }
+
+  @Get('admin/culqi-commissions') @Auth(UserRole.ADMIN)
+  @ApiOperation({ summary: 'Admin: comisión de Tapza (5%) por comunidad en un rango de fechas (from/to YYYY-MM-DD)' })
+  commissions(@Query('from') from?: string, @Query('to') to?: string) {
+    const now = new Date();
+    const start = from ? new Date(from) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return this.culqi.commissions(start, to ? new Date(to) : now);
+  }
+}
+
 @Module({
   imports: [MediaModule],
-  controllers: [CommunitiesController],
-  providers: [CommunitiesService],
+  controllers: [CommunitiesController, CulqiController],
+  providers: [CommunitiesService, CulqiService],
 })
 export class CommunitiesModule {}

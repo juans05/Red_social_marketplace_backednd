@@ -35,6 +35,8 @@ export function pushText(type: string, p: P): { title: string; body: string } {
       switch (p.kind) {
         case 'COMMUNITY_PAYMENT_PENDING':
           return { title: 'Tu comunidad', body: 'Tienes un pago de membresía por revisar' };
+        case 'COMMUNITY_PAYMENT_CULQI':
+          return { title: 'Tu comunidad', body: 'Recibiste un pago de membresía con tarjeta o Yape' };
         case 'COMMUNITY_PAYMENT_APPROVED':
           return { title: 'Membresía activa', body: 'Ya tienes acceso a la comunidad por 30 días' };
         case 'COMMUNITY_PAYMENT_REJECTED':

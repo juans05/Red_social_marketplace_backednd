@@ -545,6 +545,7 @@ enum OrderStatus {
 enum PaymentMethod {
   YAPE
   PLIN
+  CULQI // tarjeta o Yape cobrado por Culqi en la app
   WHATSAPP
   EXTERNAL_LINK
 }
@@ -1029,25 +1030,28 @@ enum CommunityRole {
 
 // ponytail: solo comunidades gratuitas. La membresía de pago espera la pasarela y la comisión (decisión del negocio).
 model Community {
-  id          String             @id @default(cuid())
-  ownerId     String
-  slug        String             @unique
-  name        String
-  description String?            @db.VarChar(500)
-  coverUrl    String?
-  memberCount Int                @default(0)
-  price       Decimal?           @db.Decimal(10, 2) // membresía mensual en soles; null = gratis
-  yapeNumber  String? // donde se paga la membresía (al dueño)
-  plinNumber  String?
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
-  deletedAt   DateTime?
-  owner       User               @relation(fields: [ownerId], references: [id])
-  members     CommunityMember[]
-  payments    CommunityPayment[]
-  posts       CommunityPost[]
-  courses     Course[]
-  events      CommunityEvent[]
+  id             String             @id @default(cuid())
+  ownerId        String
+  slug           String             @unique
+  name           String
+  description    String?            @db.VarChar(500)
+  coverUrl       String?
+  memberCount    Int                @default(0)
+  price          Decimal?           @db.Decimal(10, 2) // membresía mensual en soles; null = gratis
+  yapeNumber     String? // donde se paga la membresía (al dueño)
+  plinNumber     String?
+  // Cuenta Culqi del dueño (tarjeta y Yape dentro de la app). La llave secreta va cifrada (culqi.ts).
+  culqiPublicKey String?
+  culqiSecretEnc String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  deletedAt      DateTime?
+  owner          User               @relation(fields: [ownerId], references: [id])
+  members        CommunityMember[]
+  payments       CommunityPayment[]
+  posts          CommunityPost[]
+  courses        Course[]
+  events         CommunityEvent[]
 
   @@index([memberCount])
   @@map("communities")
@@ -1089,6 +1093,7 @@ model CommunityPayment {
   evidenceUrl String?
   status      CommunityPaymentStatus @default(UNDER_REVIEW)
   periodEnd   DateTime? // hasta cuándo quedó el acceso al aprobarse
+  commission  Decimal?               @db.Decimal(10, 2) // lo que Tapza le cobra al dueño (pagos por Culqi)
   reason      String?
   reviewedAt  DateTime?
   createdAt   DateTime               @default(now())

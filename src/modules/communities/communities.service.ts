@@ -77,7 +77,7 @@ export class CommunitiesService {
     const c = await this.prisma.community.findFirst({
       where: { OR: [{ slug: slugOrId }, { id: slugOrId }], deletedAt: null },
       select: {
-        ...COMMUNITY_CARD, yapeNumber: true, plinNumber: true, createdAt: true,
+        ...COMMUNITY_CARD, yapeNumber: true, plinNumber: true, culqiPublicKey: true, createdAt: true,
         _count: { select: { courses: true, posts: { where: { deletedAt: null } }, payments: { where: { status: CommunityPaymentStatus.UNDER_REVIEW } } } },
       },
     });
@@ -86,9 +86,10 @@ export class CommunitiesService {
     const pending = viewerId
       ? await this.prisma.communityPayment.findFirst({ where: { communityId: c.id, userId: viewerId, status: CommunityPaymentStatus.UNDER_REVIEW }, select: { id: true, method: true, amount: true, createdAt: true } })
       : null;
-    const { _count, yapeNumber, plinNumber, ...rest } = c;
+    const { _count, yapeNumber, plinNumber, culqiPublicKey, ...rest } = c;
     return {
       ...rest, courses: _count.courses, posts: _count.posts,
+      culqi: culqiPublicKey != null, // se puede pagar con tarjeta o Yape dentro de la app
       // Los números de pago se muestran solo con sesión (para pagar hay que estar dentro).
       ...(viewerId && rest.price != null && { yapeNumber, plinNumber }),
       me: m && {
@@ -127,7 +128,9 @@ export class CommunitiesService {
     const m = await this.member(id, userId);
     if (m?.role !== CommunityRole.OWNER) throw new ForbiddenException('Solo el dueño define el precio');
     const price = dto.price ?? null;
-    if (price != null && !dto.yapeNumber && !dto.plinNumber) throw new BadRequestException('Agrega tu Yape o Plin para recibir los pagos');
+    const { culqiPublicKey } = await this.prisma.community.findUniqueOrThrow({ where: { id }, select: { culqiPublicKey: true } });
+    if (price != null && !dto.yapeNumber && !dto.plinNumber && !culqiPublicKey) throw new BadRequestException('Agrega tu Yape o Plin, o conecta Culqi, para recibir los pagos');
+    if (price != null && culqiPublicKey && price < 3) throw new BadRequestException('Con pago por tarjeta el precio mínimo es S/ 3');
     await this.prisma.community.update({ where: { id }, data: { price, yapeNumber: dto.yapeNumber ?? null, plinNumber: dto.plinNumber ?? null } });
     return this.detail(userId, id);
   }
