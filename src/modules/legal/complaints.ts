@@ -83,32 +83,31 @@ export class ComplaintsService {
       data: { ...dto, email: dto.email.trim().toLowerCase(), phone: dto.phone || null, guardianName: dto.guardianName || null, amount: dto.amount || null },
     });
     const n = number(c.id, c.createdAt);
+    const due = dueDate(c.createdAt).toLocaleDateString('es-PE', { timeZone: 'America/Lima' });
     const summary = [
       `Hoja N.º ${n} · ${c.createdAt.toLocaleString('es-PE', { timeZone: 'America/Lima' })}`,
       `${EMPRESA.nombre} · RUC ${EMPRESA.ruc} · ${EMPRESA.domicilio}`,
       `Consumidor: ${c.fullName} · Doc. ${c.docNumber} · ${c.address} · ${c.phone ?? '-'} · ${c.email}${c.guardianName ? ` · Apoderado: ${c.guardianName}` : ''}`,
       `${c.itemType}${c.amount ? ` · S/ ${c.amount}` : ''}: ${c.itemDescription}`,
       `${c.kind}: ${c.detail}`, `Pedido: ${c.request}`,
-      `Respuesta a más tardar el ${dueDate(c.createdAt).toLocaleDateString('es-PE', { timeZone: 'America/Lima' })}.`, NOTE,
+      `Respuesta a más tardar el ${due}.`, NOTE,
     ].join('\n\n');
-    const html = `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif">${esc(summary)}</pre>`;
+    const pre = (t: string) => `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif">${esc(t)}</pre>`;
+    // El correo del consumidor no se verifica: su constancia lleva solo datos nuestros (número, fecha, plazo), nunca el
+    // texto que escribió, para que el formulario no sirva para mandar mensajes a terceros con nuestro remitente.
+    // La hoja completa se muestra en pantalla al registrarla y llega entera a RECLAMOS_EMAIL.
+    const receipt = [
+      `Registramos tu ${c.kind.toLowerCase()} N.º ${n} el ${c.createdAt.toLocaleString('es-PE', { timeZone: 'America/Lima' })}.`,
+      `${EMPRESA.nombre} · RUC ${EMPRESA.ruc} · ${EMPRESA.domicilio}`,
+      `Te responderemos a este correo a más tardar el ${due}.`, NOTE,
+    ].join('\n\n');
     // La hoja ya quedó guardada: si un correo falla se registra y se puede reenviar, pero no se pierde el reclamo.
     const inbox = this.config.get<string>('RECLAMOS_EMAIL');
-    // El correo del consumidor no está verificado: tope de 3 constancias por día al mismo correo para que el
-    // formulario no sirva para mandar texto libre a terceros. La hoja se guarda igual y llega a RECLAMOS_EMAIL.
-    // Cuenta también las variantes con +etiqueta (juan+1@x.com llega al mismo buzón que juan@x.com).
-    const [local, domain] = [c.email.slice(0, c.email.lastIndexOf('@')).split('+')[0], c.email.slice(c.email.lastIndexOf('@'))];
-    const sentToday = await this.prisma.complaint.count({
-      where: {
-        createdAt: { gte: new Date(Date.now() - 86_400_000) },
-        OR: [{ email: local + domain }, { email: { startsWith: `${local}+`, endsWith: domain } }],
-      },
-    });
     await Promise.allSettled([
-      sentToday > 3 ? Promise.reject(new Error(`tope diario de constancias a ${c.email}`)) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, html, summary),
-      inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, html, summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
+      this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, pre(receipt), receipt),
+      inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
-    return { n, email: c.email };
+    return { n, email: c.email, summary };
   }
 
   list(pending: boolean) {
@@ -142,10 +141,10 @@ export class ComplaintsPageController {
   @Throttle({ default: { limit: 5, ttl: 3_600_000 } })
   @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
   async submit(@Body() dto: ComplaintDto) {
-    const { n, email } = await this.complaints.create(dto);
+    const { n, email, summary } = await this.complaints.create(dto);
     return shell('Reclamo registrado', `<h1>Registramos tu hoja N.º ${n}</h1>
-<p>Te enviamos la constancia a <b>${esc(email)}</b>. Te responderemos en un plazo máximo de 15 días hábiles.</p>
-<p class="m">${NOTE}</p><p><a href="/legal">Volver</a></p>`);
+<p>Te enviamos la constancia a <b>${esc(email)}</b>. <b>Guarda o imprime esta página</b>: es la copia de tu hoja.</p>
+<pre style="white-space:pre-wrap;font-family:inherit">${esc(summary)}</pre><p><a href="/legal">Volver</a></p>`);
   }
 }
 
