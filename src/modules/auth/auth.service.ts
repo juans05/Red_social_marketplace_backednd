@@ -44,9 +44,10 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     if (!isAdult(dto.birthDate)) throw new BadRequestException('Tapza es solo para mayores de 18 años');
-    const username = dto.username ?? dto.email.split('@')[0];
-    const existing = await this.prisma.user.findFirst({ where: { OR: [{ email: dto.email }, { username }] } });
-    if (existing) throw new ConflictException('Email or username already exists');
+    const { username } = dto;
+    if (await this.prisma.user.findUnique({ where: { email: dto.email }, select: { id: true } }))
+      throw new ConflictException('Ese correo ya tiene una cuenta. Inicia sesión.');
+    if (await this.usernameTaken(username)) throw new ConflictException('Ese usuario ya está en uso. Prueba con otro.');
     const passwordHash = await bcrypt.hash(dto.password, 12);
     const user = await this.prisma.user.create({
       data: { email: dto.email, username, displayName: dto.fullName, passwordHash, roles: [UserRole.VIEWER], termsAcceptedAt: new Date(), birthDate: new Date(dto.birthDate) },
@@ -55,6 +56,11 @@ export class AuthService {
     // Si el correo falla, la cuenta igual se crea y el usuario puede pedir reenvío.
     this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
     return { user, ...(await this.issueTokens(user.id, false)) };
+  }
+
+  /** Para avisar al escribir el usuario en el registro. */
+  async usernameTaken(username: string) {
+    return !!(await this.prisma.user.findUnique({ where: { username }, select: { id: true } }));
   }
 
   async login(dto: LoginDto) {

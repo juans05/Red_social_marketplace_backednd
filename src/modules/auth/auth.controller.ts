@@ -1,8 +1,8 @@
-import { Controller, Post, Body, Get, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Post, Body, Get, HttpCode, HttpStatus, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
-import { RegisterDto } from './dto/register.dto';
+import { RegisterDto, USERNAME } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { CodeDto, ForgotPasswordDto, PasswordDto, ResetPasswordDto } from './dto/codes.dto';
@@ -23,6 +23,13 @@ export class AuthController {
   @ApiOperation({ summary: 'Crear cuenta (envía código de verificación al correo)' })
   register(@Body() dto: RegisterDto) {
     return this.authService.register(dto);
+  }
+
+  @Get('username-available')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @ApiOperation({ summary: '¿El usuario tiene formato válido y está libre? (al escribirlo en el registro)' })
+  async usernameAvailable(@Query('username') username = '') {
+    return { available: USERNAME.test(username) && !(await this.authService.usernameTaken(username)) };
   }
 
   @Post('login')

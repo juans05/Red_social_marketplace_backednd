@@ -1,5 +1,5 @@
 import { applyDecorators } from '@nestjs/common';
-import { Equals, IsDateString, IsEmail, IsString, MinLength, MaxLength, Matches, IsOptional } from 'class-validator';
+import { Equals, IsDateString, IsEmail, IsString, MinLength, MaxLength, Matches } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export const StrongPassword = () =>
@@ -12,6 +12,9 @@ export const StrongPassword = () =>
       message: 'Password must contain uppercase, lowercase, number or special character',
     }),
   );
+
+/** Mismo formato que al editar el perfil. */
+export const USERNAME = /^[a-zA-Z0-9_.]{3,30}$/;
 
 export class RegisterDto {
   @ApiProperty({ example: 'usuario@ejemplo.com' })
@@ -27,13 +30,10 @@ export class RegisterDto {
   @MaxLength(100)
   fullName: string;
 
-  @ApiProperty({ example: 'juanperez', required: false })
-  @IsOptional()
+  @ApiProperty({ example: 'juanperez' })
   @IsString()
-  @MinLength(3)
-  @MaxLength(30)
-  @Matches(/^[a-zA-Z0-9_]+$/)
-  username?: string;
+  @Matches(USERNAME, { message: 'Usuario: entre 3 y 30 letras, números, punto o guion bajo' })
+  username: string;
 
   // Tapza es solo para mayores de 18: el servicio rechaza a los menores.
   @ApiProperty({ example: '2000-01-31' })
