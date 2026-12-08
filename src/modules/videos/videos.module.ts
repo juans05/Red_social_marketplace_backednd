@@ -50,7 +50,7 @@ class VideosController {
   // Cualquier cuenta con correo verificado publica (red social, no solo vendedores); moderación revisa antes de publicar.
   @Post()
   @Auth()
-  @ApiOperation({ summary: 'Enviar a revisión un video ya subido a Cloudinary (requiere correo verificado y declarar derechos)' })
+  @ApiOperation({ summary: 'Publicar un video ya subido a Cloudinary, con público y opciones (requiere correo verificado y declarar derechos)' })
   create(@CurrentUser() user: AuthUser, @Body() dto: CreateVideoDto) {
     return this.videos.create(user, dto);
   }
@@ -108,6 +108,15 @@ class VideosController {
   @ApiOperation({ summary: 'Borrar un comentario propio, o cualquiera de mi video' })
   removeComment(@CurrentUser('id') userId: string, @Param('commentId') commentId: string) {
     return this.feed.removeComment(userId, commentId);
+  }
+
+  @Post(':id/share')
+  @OptionalAuth()
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Sumar una vez compartido (al tocar Compartir)' })
+  share(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string) {
+    return this.feed.share(viewerId ?? null, id);
   }
 
   @Post(':id/view')

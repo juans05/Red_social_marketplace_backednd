@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { BlockKind, NotificationType, Prisma, UserStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
@@ -7,14 +7,24 @@ export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus
 
 const CARD_SELECT = {
   id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
-  categoryId: true, likeCount: true, commentCount: true, viewCount: true, createdAt: true,
+  categoryId: true, likeCount: true, commentCount: true, viewCount: true, shareCount: true, createdAt: true,
+  commentsOff: true, hideLikes: true, hideShares: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.VideoSelect;
+
+/** El autor puede ocultar sus contadores: a los demás les llegan en null. */
+export function hideCounts<T extends { owner: { id: string }; hideLikes: boolean; hideShares: boolean; likeCount: number; shareCount: number }>(
+  v: T,
+  viewerId?: string | null,
+) {
+  const mine = v.owner.id === viewerId;
+  return { ...v, likeCount: v.hideLikes && !mine ? null : v.likeCount, shareCount: v.hideShares && !mine ? null : v.shareCount };
+}
 
 export type FeedTab = 'for_you' | 'following';
 
 // Regla única de quién puede ver un video: publicado, autor no sancionado, sin bloqueo en ningún sentido,
-// y visibilidad respetada (FOLLOWERS solo a seguidores; PRIVATE solo al autor).
+// y visibilidad respetada (FOLLOWERS solo a seguidores; CLOSE_FRIENDS solo a su lista; PRIVATE solo al autor).
 export function visibleTo(viewerId?: string | null): Prisma.VideoWhereInput {
   return {
     deletedAt: null,
@@ -29,7 +39,11 @@ export function visibleTo(viewerId?: string | null): Prisma.VideoWhereInput {
     OR: [
       { visibility: Visibility.PUBLIC },
       ...(viewerId
-        ? [{ ownerId: viewerId }, { visibility: Visibility.FOLLOWERS, owner: { followers: { some: { followerId: viewerId } } } }]
+        ? [
+            { ownerId: viewerId },
+            { visibility: Visibility.FOLLOWERS, owner: { followers: { some: { followerId: viewerId } } } },
+            { visibility: Visibility.CLOSE_FRIENDS, owner: { closeFriends: { some: { friendId: viewerId } } } },
+          ]
         : []),
     ],
   };
@@ -56,7 +70,7 @@ export class FeedService {
     });
     const items = rows.slice(0, PAGE_SIZE).map((row) => {
       const { likes, ...v } = row as Omit<typeof row, 'likes'> & { likes?: unknown[] };
-      return { ...v, likedByMe: !!likes?.length };
+      return { ...hideCounts(v, viewerId), likedByMe: !!likes?.length };
     });
     return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
   }
@@ -120,11 +134,23 @@ export class FeedService {
       const { count } = on
         ? await tx.videoLike.createMany({ data: [{ userId, videoId: id }], skipDuplicates: true })
         : await tx.videoLike.deleteMany({ where: { userId, videoId: id } });
+      const select = { likeCount: true, hideLikes: true, ownerId: true };
       const v = count
-        ? await tx.video.update({ where: { id }, data: { likeCount: { increment: on ? 1 : -1 } }, select: { likeCount: true } })
-        : await tx.video.findUniqueOrThrow({ where: { id }, select: { likeCount: true } });
-      return { liked: on, likeCount: v.likeCount };
+        ? await tx.video.update({ where: { id }, data: { likeCount: { increment: on ? 1 : -1 } }, select })
+        : await tx.video.findUniqueOrThrow({ where: { id }, select });
+      return { liked: on, likeCount: v.hideLikes && v.ownerId !== userId ? null : v.likeCount };
     });
+  }
+
+  // ponytail: cuenta cada toque en Compartir, sin deduplicar; agrupar por persona y día si se infla.
+  async share(viewerId: string | null, id: string) {
+    if (!(await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { id: true } }))) throw new NotFoundException('Video no disponible');
+    const v = await this.prisma.video.update({
+      where: { id },
+      data: { shareCount: { increment: 1 } },
+      select: { shareCount: true, hideShares: true, ownerId: true },
+    });
+    return { shareCount: v.hideShares && v.ownerId !== viewerId ? null : v.shareCount };
   }
 
   // Una vista por usuario, video y día (UTC). ponytail: los anónimos no cuentan; sumar con un id de dispositivo si hace falta.
@@ -155,7 +181,8 @@ export class FeedService {
 
   async comment(userId: string, id: string, body: string) {
     await this.assertVisible(userId, id);
-    const video = await this.prisma.video.findUniqueOrThrow({ where: { id }, select: { ownerId: true } });
+    const video = await this.prisma.video.findUniqueOrThrow({ where: { id }, select: { ownerId: true, commentsOff: true } });
+    if (video.commentsOff) throw new ForbiddenException('El autor desactivó los comentarios de este video');
     const c = await this.prisma.$transaction(async (tx) => {
       const c = await tx.videoComment.create({ data: { videoId: id, userId, body: body.trim() }, select: { id: true, body: true, createdAt: true, user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } });
       await tx.video.update({ where: { id }, data: { commentCount: { increment: 1 } } });

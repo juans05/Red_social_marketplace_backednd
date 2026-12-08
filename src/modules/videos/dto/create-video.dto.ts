@@ -1,6 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Visibility } from '@prisma/client';
-import { ArrayMaxSize, Equals, IsArray, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { ArrayMaxSize, Equals, IsArray, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+
+/** Público de un short: todos, seguidores, solo yo o mi lista de súper amigos. */
+export const VIDEO_AUDIENCES = [Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE, Visibility.CLOSE_FRIENDS];
 
 export class CreateVideoDto {
   @ApiProperty({ description: 'public_id del video subido con purpose=video' })
@@ -36,8 +39,23 @@ export class CreateVideoDto {
   @IsString()
   categoryId?: string;
 
-  @ApiPropertyOptional({ enum: [Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE], default: Visibility.PUBLIC })
+  @ApiPropertyOptional({ enum: VIDEO_AUDIENCES, default: Visibility.PUBLIC })
   @IsOptional()
-  @IsIn([Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE])
+  @IsIn(VIDEO_AUDIENCES)
   visibility?: Visibility;
+
+  @ApiPropertyOptional({ description: 'Desactivar comentarios' })
+  @IsOptional()
+  @IsBoolean()
+  commentsOff?: boolean;
+
+  @ApiPropertyOptional({ description: 'Solo el autor ve cuántos me gusta tiene' })
+  @IsOptional()
+  @IsBoolean()
+  hideLikes?: boolean;
+
+  @ApiPropertyOptional({ description: 'Solo el autor ve cuántas veces se compartió' })
+  @IsOptional()
+  @IsBoolean()
+  hideShares?: boolean;
 }

@@ -222,7 +222,7 @@ enum Visibility {
   PUBLIC
   FOLLOWERS
   PRIVATE
-  CLOSE_FRIENDS // solo LIVEs: quien transmite y su lista de súper amigos
+  CLOSE_FRIENDS // LIVEs y shorts: el autor y su lista de súper amigos
   FRIENDS // solo LIVEs: quien transmite y sus amigos (se siguen mutuamente)
 }
 
@@ -248,6 +248,10 @@ model Video {
   likeCount         Int                @default(0)
   commentCount      Int                @default(0)
   viewCount         Int                @default(0) // vistas únicas por usuario y día
+  shareCount        Int                @default(0) // cada vez que alguien lo comparte
+  commentsOff       Boolean            @default(false) // el autor desactivó los comentarios
+  hideLikes         Boolean            @default(false) // solo el autor ve cuántos me gusta tiene
+  hideShares        Boolean            @default(false) // solo el autor ve cuántas veces se compartió
   status            VideoStatus        @default(UPLOADING)
   visibility        Visibility         @default(PUBLIC)
   createdAt         DateTime           @default(now())

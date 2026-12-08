@@ -4,11 +4,12 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CreateVideoDto } from './dto/create-video.dto';
-import { visibleTo } from './feed.service';
+import { hideCounts, visibleTo } from './feed.service';
 
 const VIDEO_SELECT = {
   id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
-  status: true, visibility: true, categoryId: true, likeCount: true, viewCount: true, createdAt: true,
+  status: true, visibility: true, categoryId: true, likeCount: true, viewCount: true, shareCount: true, createdAt: true,
+  commentCount: true, commentsOff: true, hideLikes: true, hideShares: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.VideoSelect;
 
@@ -78,6 +79,9 @@ export class VideosService {
           tags: [...new Set((dto.tags ?? []).map((t) => t.toLowerCase()))], // búsqueda por etiqueta exacta
           categoryId: dto.categoryId,
           visibility: dto.visibility ?? Visibility.PUBLIC,
+          commentsOff: dto.commentsOff ?? false,
+          hideLikes: dto.hideLikes ?? false,
+          hideShares: dto.hideShares ?? false,
           fingerprint,
           rightsDeclaredAt: new Date(),
           reviewFlags,
@@ -109,7 +113,7 @@ export class VideosService {
   async findOne(viewerId: string | null, id: string) {
     const v = await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: VIDEO_SELECT });
     if (!v) throw new NotFoundException('Video no disponible');
-    return v;
+    return hideCounts(v, viewerId);
   }
 
   async remove(user: AuthUser, id: string) {
