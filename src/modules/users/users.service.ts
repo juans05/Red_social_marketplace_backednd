@@ -75,7 +75,7 @@ export class UsersService {
         where: { id },
         data: {
           status: UserStatus.DELETED, deletedAt: now,
-          email: `eliminado-${id}@liveza.invalid`, username: `eliminado_${id}`, displayName: 'Cuenta eliminada',
+          email: `eliminado-${randomUUID()}@liveza.invalid` /* no adivinable: nadie lo ocupa antes para bloquear el borrado */, username: `eliminado_${id}`, displayName: 'Cuenta eliminada',
           phone: null, bio: null, website: null, avatarUrl: null, mfaSecret: null, mfaEnabledAt: null,
           passwordHash: await bcrypt.hash(randomUUID(), 4), // nadie vuelve a entrar con la contraseña anterior
         },

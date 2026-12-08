@@ -94,8 +94,11 @@ export class ComplaintsService {
     const html = `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif">${esc(summary)}</pre>`;
     // La hoja ya quedó guardada: si un correo falla se registra y se puede reenviar, pero no se pierde el reclamo.
     const inbox = this.config.get<string>('RECLAMOS_EMAIL');
+    // El correo del consumidor no está verificado: tope de 3 constancias por día al mismo correo para que el
+    // formulario no sirva para mandar texto libre a terceros. La hoja se guarda igual y llega a RECLAMOS_EMAIL.
+    const sentToday = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     await Promise.allSettled([
-      this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, html, summary),
+      sentToday > 3 ? Promise.reject(new Error(`tope diario de constancias a ${c.email}`)) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, html, summary),
       inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, html, summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
     return { n, email: c.email };

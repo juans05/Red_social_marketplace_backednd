@@ -34,6 +34,6 @@ describe('UsersService.deleteMe', () => {
     const { svc, prisma, updates } = await setup();
     await svc.deleteMe('u1', 'Clave123');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(updates[0].data).toMatchObject({ status: UserStatus.DELETED, email: 'eliminado-u1@liveza.invalid', avatarUrl: null, phone: null });
+    expect(updates[0].data).toMatchObject({ status: UserStatus.DELETED, email: expect.stringMatching(/^eliminado-[0-9a-f-]{36}@liveza\.invalid$/), avatarUrl: null, phone: null });
   });
 });
