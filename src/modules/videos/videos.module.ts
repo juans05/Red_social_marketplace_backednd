@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, HttpCode, Ip, Module, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Ip, Module, Param, Patch, Post, Query, Res } from '@nestjs/common';
+import { Response } from 'express';
 import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
@@ -9,6 +10,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
+import { AiModerationService } from './ai-moderation.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { VideosService } from './videos.service';
 import { FeedService, FeedTab } from './feed.service';
@@ -128,6 +130,35 @@ class VideosController {
   }
 }
 
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+// Página pública de un short: es lo que abre el enlace compartido. El botón abre el short en la app.
+@ApiTags('Videos')
+@Controller('v')
+class VideoPageController {
+  constructor(private readonly videos: VideosService) {}
+
+  @Get(':id')
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src https:; frame-ancestors 'none'")
+  async page(@Param('id') id: string, @Res() res: Response) {
+    const v = await this.videos.findOne(null, id).catch(() => null);
+    const user = v ? `@${esc(v.owner.username)}` : '';
+    const body = v
+      ? `${v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" alt="" width="270" height="480">` : ''}
+<p class="u">${user}</p>${v.caption ? `<p>${esc(v.caption)}</p>` : ''}
+<a class="b" href="tapza://open/v/${encodeURIComponent(v.id)}">Ver en Tapza</a>`
+      : '<h1>Short no disponible</h1><p>Puede ser privado o haber sido eliminado.</p>';
+    res.status(v ? 200 : 404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${v ? `Short de ${user}` : 'Short no disponible'} en Tapza</title>
+<meta property="og:title" content="${v ? `Short de ${user} en Tapza` : 'Tapza'}"><meta property="og:description" content="${esc(v?.caption || 'Mira este short en Tapza')}">
+${v?.thumbnailUrl ? `<meta property="og:image" content="${esc(v.thumbnailUrl)}">` : ''}
+<style>body{margin:0;font-family:system-ui,sans-serif;color:#17121C;text-align:center;padding:32px 24px}img{border-radius:16px;object-fit:cover;max-width:100%;height:auto}
+.u{font-weight:700;margin:16px 0 4px}.b{display:inline-block;margin-top:20px;background:#D6006A;color:#fff;
+text-decoration:none;font-weight:700;padding:14px 28px;border-radius:999px}</style></head><body>${body}</body></html>`);
+  }
+}
+
 @ApiTags('Feed')
 @Controller()
 @OptionalAuth()
@@ -189,8 +220,8 @@ class AdminCategoriesController {
 
 @Module({
   imports: [MediaModule],
-  controllers: [VideosController, FeedController, AdminCategoriesController],
-  providers: [VideosService, FeedService],
+  controllers: [VideosController, VideoPageController, FeedController, AdminCategoriesController],
+  providers: [VideosService, FeedService, AiModerationService],
   exports: [FeedService],
 })
 export class VideosModule {}

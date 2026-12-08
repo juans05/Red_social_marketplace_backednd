@@ -262,6 +262,7 @@ model Video {
   views             VideoView[]
   comments          VideoComment[]
   lessons           Lesson[]
+  products          VideoProduct[]
 
   @@index([status, visibility, createdAt]) // feed
   @@index([ownerId, createdAt])
@@ -506,9 +507,23 @@ model Product {
   holds        Hold[]
   offers       LiveOffer[]
   variants     ProductVariant[]
+  videos       VideoProduct[]
 
   @@index([storeId, status])
   @@map("products")
+}
+
+// Producto etiquetado en un short: quien lo mira lo separa sin salir del video.
+model VideoProduct {
+  videoId   String
+  productId String
+  position  Int     @default(0)
+  video     Video   @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([videoId, productId])
+  @@index([productId])
+  @@map("video_products")
 }
 
 // Una combinación (p. ej. "Rojo / M") con su propio stock. Product.stock es la suma: se mueven juntos.

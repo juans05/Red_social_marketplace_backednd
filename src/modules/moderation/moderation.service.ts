@@ -6,6 +6,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { ApproveDto, CreateReportDto, RejectDto } from './dto';
+import { TRIAL_HOURS } from '../videos/feed.service';
 
 export const STRIKES_TO_SUSPEND = 3;
 export const STRIKE_WINDOW_DAYS = 90;
@@ -51,6 +52,12 @@ export class ModerationService {
     const open = await this.prisma.report.count({ where: { targetType: ReportTargetType.VIDEO, targetId: video.id, status: { in: OPEN } } });
     if (HIDE_ON_FIRST_REPORT.includes(dto.reason) || open >= REPORTS_TO_HIDE) {
       await this.prisma.video.updateMany({ where: { id: video.id, status: VideoStatus.READY }, data: { status: VideoStatus.PENDING_REVIEW } });
+    } else {
+      // Denunciado en su periodo de prueba: no llega a «Para ti» hasta que moderación lo revise.
+      await this.prisma.video.updateMany({
+        where: { id: video.id, reviewedAt: null, createdAt: { gt: new Date(Date.now() - TRIAL_HOURS * 3_600_000) } },
+        data: { limited: true },
+      });
     }
     // Misma respuesta siempre: quien denuncia no sabe si el video se ocultó.
     return { message: 'Gracias. Revisaremos la denuncia' };

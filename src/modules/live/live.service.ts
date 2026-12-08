@@ -4,7 +4,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
-  BlockKind, ChatMessageStatus, CreditEntryType, CreditReservationStatus, HoldStatus, LiveMode, LiveStatus, NotificationType, Prisma,
+  BlockKind, ChatMessageStatus, CreditEntryType, CreditReservationStatus, HoldStatus, LiveMode, LiveStatus, ModerationActionType, NotificationType, Prisma,
   ProductStatus, StoreStatus, VerificationStatus, Visibility,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
@@ -17,6 +17,11 @@ import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto } from
 import { HoldGate } from './gate';
 import { matchOption, parseHoldIntent } from './intent';
 import { HIDDEN_OWNER } from '../videos/feed.service';
+import { STRIKE_WINDOW_DAYS } from '../moderation/moderation.service';
+import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
+
+// Para transmitir (como TikTok): cuenta con estos días, o tienda ya verificada, y sin sanciones recientes.
+export const LIVE_MIN_ACCOUNT_DAYS = 7;
 
 export const MIN_CREDIT_SECONDS = 60;
 export const MAX_RESERVE_SECONDS = 4 * 3600; // un LIVE comercial reserva hasta 4 h de saldo
@@ -113,8 +118,30 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   // LIVE social: cualquiera con correo verificado. LIVE comercial: tienda aprobada y saldo de minutos.
+  private async assertCanBroadcast(user: AuthUser) {
+    const [strike, verifiedStore] = await Promise.all([
+      this.prisma.moderationAction.findFirst({
+        where: { targetUserId: user.id, action: ModerationActionType.WARN, createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) } },
+        orderBy: { createdAt: 'desc' },
+        select: { createdAt: true },
+      }),
+      this.prisma.store.findFirst({ where: { ownerId: user.id, verificationStatus: VerificationStatus.APPROVED }, select: { id: true } }),
+    ]);
+    if (strike) {
+      const until = new Date(strike.createdAt.getTime() + STRIKE_WINDOW_DAYS * 86_400_000);
+      throw new ForbiddenException({
+        code: 'LIVE_STRIKE',
+        message: `Tienes una sanción reciente. Podrás hacer LIVE desde el ${until.toLocaleDateString('es-PE', { day: 'numeric', month: 'long', year: 'numeric' })}`,
+      });
+    }
+    if (!verifiedStore && user.createdAt > new Date(Date.now() - LIVE_MIN_ACCOUNT_DAYS * 86_400_000)) {
+      throw new ForbiddenException({ code: 'LIVE_ACCOUNT_TOO_NEW', message: `Podrás hacer LIVE cuando tu cuenta tenga ${LIVE_MIN_ACCOUNT_DAYS} días` });
+    }
+  }
+
   async create(user: AuthUser, dto: CreateLiveDto) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para transmitir' });
+    await this.assertCanBroadcast(user);
     if (await this.prisma.liveSession.findFirst({ where: { hostId: user.id, status: { in: ACTIVE } }, select: { id: true } })) {
       throw new ConflictException({ code: 'LIVE_ALREADY_ACTIVE', message: 'Ya tienes un LIVE abierto. Termínalo antes de crear otro' });
     }
@@ -366,9 +393,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   // Chat en vivo. Mensajes cortos, uno cada 1.5 s por persona; si quien transmite te bloqueó, no se publica.
   // «Comenta y es tuyo»: si el comentario es un «lo quiero» (y la opción está encendida), separa en vez de publicarlo,
   // así nadie ve quién separó. La respuesta va solo a quien escribió.
-  async sendChat(user: { id: string }, id: string, body: string): Promise<{ chat?: unknown; hold?: HoldReply } | null> {
+  async sendChat(user: { id: string }, id: string, body: string): Promise<{ chat?: unknown; hold?: HoldReply; blocked?: string } | null> {
     const text = body.trim().slice(0, 200);
     if (!text) return null;
+    if (blockedComment(text)) return { blocked: BLOCKED_COMMENT_MESSAGE };
     const last = this.lastChat.get(user.id) ?? 0;
     if (Date.now() - last < 1500) return null;
     this.lastChat.set(user.id, Date.now());

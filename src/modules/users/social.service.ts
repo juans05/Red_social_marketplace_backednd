@@ -3,6 +3,8 @@ import { BlockKind, NotificationType, StoreStatus, VideoStatus, Visibility } fro
 import { PrismaService } from '../../prisma/prisma.service';
 import { HIDDEN_OWNER } from '../videos/feed.service';
 
+const FOLLOW_PAGE = 30;
+
 @Injectable()
 export class SocialService {
   constructor(private readonly prisma: PrismaService) {}
@@ -63,6 +65,38 @@ export class SocialService {
       this.prisma.closeFriend.deleteMany({ where: { OR: [{ ownerId: followerId, friendId: followedId }, { ownerId: followedId, friendId: followerId }] } }),
     ]);
     return { following: false };
+  }
+
+  // Seguidores o seguidos de un perfil, con buscador y si quien consulta ya sigue a cada uno.
+  // ponytail: paginación por desplazamiento (skip); pasar a cursor si las listas crecen a decenas de miles.
+  async followList(viewerId: string | null, username: string, kind: 'followers' | 'following', q = '', offset = 0) {
+    const owner = await this.profile(viewerId, username); // respeta bloqueos y cuentas sancionadas
+    const term = q.trim().replace(/^@/, '');
+    const person = {
+      deletedAt: null,
+      status: { notIn: HIDDEN_OWNER },
+      ...(term && { OR: [{ username: { contains: term, mode: 'insensitive' as const } }, { displayName: { contains: term, mode: 'insensitive' as const } }] }),
+      ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }),
+    };
+    const card = { select: { id: true, username: true, displayName: true, avatarUrl: true } };
+    const page = { orderBy: { createdAt: 'desc' as const }, skip: offset, take: FOLLOW_PAGE + 1 };
+    const rows =
+      kind === 'followers'
+        ? (await this.prisma.follow.findMany({ ...page, where: { followedId: owner.id, follower: person }, select: { follower: card } })).map((r) => r.follower)
+        : (await this.prisma.follow.findMany({ ...page, where: { followerId: owner.id, followed: person }, select: { followed: card } })).map((r) => r.followed);
+    const people = rows.slice(0, FOLLOW_PAGE);
+    const mine = viewerId
+      ? new Set((await this.prisma.follow.findMany({ where: { followerId: viewerId, followedId: { in: people.map((p) => p.id) } }, select: { followedId: true } })).map((f) => f.followedId))
+      : new Set<string>();
+    return {
+      items: people.map((p) => ({ ...p, isMe: p.id === viewerId, isFollowing: mine.has(p.id) })),
+      nextCursor: rows.length > FOLLOW_PAGE ? String(offset + FOLLOW_PAGE) : null,
+    };
+  }
+
+  // Quitar a alguien de mis seguidores (no se le avisa). También sale de las listas de mejores amigos.
+  removeFollower(me: string, followerId: string) {
+    return this.unfollow(followerId, me);
   }
 
   // Amigos = se siguen mutuamente. Con la marca de si están en mi lista de mejores amigos.

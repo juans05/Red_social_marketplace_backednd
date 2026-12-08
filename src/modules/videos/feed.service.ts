@@ -1,6 +1,7 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { BlockKind, NotificationType, Prisma, UserStatus, VideoStatus, Visibility } from '@prisma/client';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BlockKind, NotificationType, Prisma, ProductStatus, StoreStatus, UserStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
 
 export const PAGE_SIZE = 12;
 export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus.DELETED];
@@ -11,6 +12,27 @@ const CARD_SELECT = {
   commentsOff: true, hideLikes: true, hideShares: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.VideoSelect;
+
+/** Productos etiquetados que siguen a la venta, con lo que necesita la hoja "Separar". */
+export const VIDEO_PRODUCTS = {
+  where: { product: { status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } } },
+  orderBy: { position: 'asc' },
+  select: {
+    product: {
+      select: {
+        id: true, title: true, price: true, currency: true, stock: true, images: true, options: true, variantGroups: true,
+        variants: { select: { label: true, stock: true } },
+        store: { select: { id: true, name: true } },
+      },
+    },
+  },
+} satisfies Prisma.Video$productsArgs;
+
+/** Lo que recibe la app: contadores ocultos respetados y productos como lista simple. */
+export function presentVideo<T extends Parameters<typeof hideCounts>[0] & { products?: { product: unknown }[] }>(v: T, viewerId?: string | null) {
+  const { products, ...rest } = hideCounts(v, viewerId);
+  return { ...rest, products: (products ?? []).map((p) => p.product) };
+}
 
 /** El autor puede ocultar sus contadores: a los demás les llegan en null. */
 export function hideCounts<T extends { owner: { id: string }; hideLikes: boolean; hideShares: boolean; likeCount: number; shareCount: number }>(
@@ -50,9 +72,14 @@ export function visibleTo(viewerId?: string | null): Prisma.VideoWhereInput {
 }
 
 // Lo que se recomienda a desconocidos: público y no limitado por moderación. Silenciados fuera.
+// Un short nuevo se ve primero en el perfil y en «Siguiendo»; entra a «Para ti» y Explorar tras este tiempo
+// (o antes, si una persona de moderación ya lo aprobó). Si lo denuncian en ese lapso queda limitado hasta revisarlo.
+export const TRIAL_HOURS = 2;
+
 const recommendable = (viewerId?: string | null): Prisma.VideoWhereInput => ({
   visibility: Visibility.PUBLIC,
   limited: false,
+  OR: [{ createdAt: { lt: new Date(Date.now() - TRIAL_HOURS * 3_600_000) } }, { reviewedAt: { not: null } }],
   ...(viewerId && { owner: { blockedBy: { none: { blockerId: viewerId } } } }),
 });
 
@@ -66,11 +93,11 @@ export class FeedService {
       orderBy: [...orderBy, { id: 'desc' }],
       take: PAGE_SIZE + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      select: { ...CARD_SELECT, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
+      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
     });
     const items = rows.slice(0, PAGE_SIZE).map((row) => {
       const { likes, ...v } = row as Omit<typeof row, 'likes'> & { likes?: unknown[] };
-      return { ...hideCounts(v, viewerId), likedByMe: !!likes?.length };
+      return { ...presentVideo(v, viewerId), likedByMe: !!likes?.length };
     });
     return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
   }
@@ -183,6 +210,7 @@ export class FeedService {
     await this.assertVisible(userId, id);
     const video = await this.prisma.video.findUniqueOrThrow({ where: { id }, select: { ownerId: true, commentsOff: true } });
     if (video.commentsOff) throw new ForbiddenException('El autor desactivó los comentarios de este video');
+    if (blockedComment(body)) throw new BadRequestException({ code: 'TEXT_BLOCKED', message: BLOCKED_COMMENT_MESSAGE });
     const c = await this.prisma.$transaction(async (tx) => {
       const c = await tx.videoComment.create({ data: { videoId: id, userId, body: body.trim() }, select: { id: true, body: true, createdAt: true, user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } });
       await tx.video.update({ where: { id }, data: { commentCount: { increment: 1 } } });

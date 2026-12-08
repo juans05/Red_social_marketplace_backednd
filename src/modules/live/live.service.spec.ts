@@ -84,12 +84,36 @@ describe('LiveService: LIVE de súper amigos', () => {
   it('a commerce LIVE cannot be limited to close friends', async () => {
     const p = {
       liveSession: { findFirst: async () => null },
-      store: { findUnique: async () => ({ id: 's1', status: 'ACTIVE', verificationStatus: 'APPROVED' }) },
+      store: {
+        findUnique: async () => ({ id: 's1', status: 'ACTIVE', verificationStatus: 'APPROVED' }),
+        findFirst: async () => ({ id: 's1' }),
+      },
+      moderationAction: { findFirst: async () => null },
       creditLedger: { aggregate: async () => ({ _sum: { secondsDelta: 3600 } }) },
     };
     const s = new LiveService(p as any, config({}) as any, {} as any);
-    await expect(s.create({ id: 'host', emailVerifiedAt: new Date() } as any, { title: 'Feria', mode: 'COMMERCE', visibility: 'CLOSE_FRIENDS' } as any))
+    await expect(s.create({ id: 'host', emailVerifiedAt: new Date(), createdAt: new Date() } as any, { title: 'Feria', mode: 'COMMERCE', visibility: 'CLOSE_FRIENDS' } as any))
       .rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe('LiveService: requisitos para transmitir', () => {
+  const live = (strike: Date | null, store: boolean) =>
+    new LiveService({
+      moderationAction: { findFirst: async () => strike && { createdAt: strike } },
+      store: { findFirst: async () => (store ? { id: 's1' } : null) },
+      liveSession: { findFirst: async () => null },
+    } as any, config({}) as any, {} as any);
+  const dto = { title: 'Hola', mode: 'SOCIAL' } as any;
+  const user = (daysOld: number) => ({ id: 'u', emailVerifiedAt: new Date(), createdAt: new Date(Date.now() - daysOld * 86_400_000) }) as any;
+
+  it('a brand-new account cannot go live unless its store is verified', async () => {
+    await expect(live(null, false).create(user(1), dto)).rejects.toMatchObject({ response: { code: 'LIVE_ACCOUNT_TOO_NEW' } });
+    await expect(live(null, true).create(user(1), dto)).rejects.not.toMatchObject({ response: { code: 'LIVE_ACCOUNT_TOO_NEW' } });
+  });
+
+  it('a recent strike blocks going live, even for old accounts', async () => {
+    await expect(live(new Date(), true).create(user(400), dto)).rejects.toMatchObject({ response: { code: 'LIVE_STRIKE' } });
   });
 });
 

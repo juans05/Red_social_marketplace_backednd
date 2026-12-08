@@ -1,4 +1,12 @@
-import { hideCounts } from './feed.service';
+import { hideCounts, presentVideo } from './feed.service';
+
+describe('presentVideo', () => {
+  it('flattens tagged products and keeps hidden counts hidden', () => {
+    const v = { owner: { id: 'autor' }, hideLikes: true, hideShares: false, likeCount: 7, shareCount: 3, products: [{ product: { id: 'p1' } }] };
+    expect(presentVideo(v, 'otra')).toMatchObject({ likeCount: null, products: [{ id: 'p1' }] });
+    expect(presentVideo({ ...v, products: undefined }, 'otra').products).toEqual([]);
+  });
+});
 
 describe('hideCounts', () => {
   const v = { owner: { id: 'autor' }, hideLikes: true, hideShares: false, likeCount: 7, shareCount: 3 };

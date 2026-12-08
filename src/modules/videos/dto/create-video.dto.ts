@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Visibility } from '@prisma/client';
 import { ArrayMaxSize, Equals, IsArray, IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
+export const MAX_VIDEO_PRODUCTS = 3;
+
 /** Público de un short: todos, seguidores, solo yo o mi lista de súper amigos. */
 export const VIDEO_AUDIENCES = [Visibility.PUBLIC, Visibility.FOLLOWERS, Visibility.PRIVATE, Visibility.CLOSE_FRIENDS];
 
@@ -43,6 +45,14 @@ export class CreateVideoDto {
   @IsOptional()
   @IsIn(VIDEO_AUDIENCES)
   visibility?: Visibility;
+
+  @ApiPropertyOptional({ description: `Hasta ${MAX_VIDEO_PRODUCTS} productos activos de mi tienda, en orden` })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_VIDEO_PRODUCTS)
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  productIds?: string[];
 
   @ApiPropertyOptional({ description: 'Desactivar comentarios' })
   @IsOptional()

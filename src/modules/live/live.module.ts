@@ -200,6 +200,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     if (typeof body?.liveId !== 'string' || typeof body.body !== 'string') return { ok: false };
     try {
       const r = await this.live.sendChat(user, body.liveId, body.body);
+      if (r?.blocked) return { ok: false, error: r.blocked };
       return { ok: !!r, ...(r?.hold && { hold: r.hold }) };
     } catch (e) {
       this.log.warn(e);

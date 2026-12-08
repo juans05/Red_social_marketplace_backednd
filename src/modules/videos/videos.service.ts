@@ -1,19 +1,24 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, VideoStatus, Visibility } from '@prisma/client';
+import { Prisma, ProductStatus, VerificationStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CreateVideoDto } from './dto/create-video.dto';
-import { hideCounts, visibleTo } from './feed.service';
+import { textFlags } from '../../common/content-filter';
+import { AiModerationService } from './ai-moderation.service';
+import { presentVideo, VIDEO_PRODUCTS, visibleTo } from './feed.service';
 
 const VIDEO_SELECT = {
   id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
   status: true, visibility: true, categoryId: true, likeCount: true, viewCount: true, shareCount: true, createdAt: true,
   commentCount: true, commentsOff: true, hideLikes: true, hideShares: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+  products: VIDEO_PRODUCTS,
 } satisfies Prisma.VideoSelect;
 
 export const DAILY_VIDEO_LIMIT = 10;
+// Cuentas con menos días que esto pasan sus shorts por revisión humana (salvo tiendas ya verificadas).
+export const NEW_ACCOUNT_DAYS = 7;
 
 // Pistas para el moderador, no bloqueos: el texto solo prioriza la revisión humana.
 const FLAG_RULES: [string, RegExp][] = [
@@ -35,7 +40,11 @@ export const fingerprintOf = (r: { bytes: number; duration?: number; width?: num
 
 @Injectable()
 export class VideosService {
-  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cloudinary: CloudinaryService,
+    private readonly ai: AiModerationService,
+  ) {}
 
   async create(user: AuthUser, dto: CreateVideoDto) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para publicar' });
@@ -45,6 +54,12 @@ export class VideosService {
     }
     if (dto.categoryId && !(await this.prisma.category.findFirst({ where: { id: dto.categoryId, isActive: true } }))) {
       throw new BadRequestException('Categoría inválida');
+    }
+    // Solo productos a la venta de la tienda propia.
+    const productIds = [...new Set(dto.productIds ?? [])];
+    if (productIds.length) {
+      const own = await this.prisma.product.count({ where: { id: { in: productIds }, status: ProductStatus.ACTIVE, store: { ownerId: user.id } } });
+      if (own !== productIds.length) throw new BadRequestException('Solo puedes etiquetar productos activos de tu tienda');
     }
     const [video, cover] = await Promise.all([
       this.cloudinary.verifyUpload(user.id, 'video', dto.publicId),
@@ -66,9 +81,13 @@ export class VideosService {
       );
     }
     const urls = this.cloudinary.videoUrls(video);
-    const reviewFlags = contentFlags(dto.caption, dto.tags);
+    const reviewFlags = [...contentFlags(dto.caption, dto.tags), ...textFlags(`${dto.caption ?? ''} ${(dto.tags ?? []).join(' ')}`)];
+    if (user.createdAt > new Date(Date.now() - NEW_ACCOUNT_DAYS * 86_400_000)) {
+      const verifiedStore = await this.prisma.store.findFirst({ where: { ownerId: user.id, verificationStatus: VerificationStatus.APPROVED }, select: { id: true } });
+      if (!verifiedStore) reviewFlags.push('CUENTA_NUEVA');
+    }
     try {
-      return await this.prisma.video.create({
+      const created = await this.prisma.video.create({
         data: {
           ownerId: user.id,
           mediaProviderId: video.public_id,
@@ -82,15 +101,19 @@ export class VideosService {
           commentsOff: dto.commentsOff ?? false,
           hideLikes: dto.hideLikes ?? false,
           hideShares: dto.hideShares ?? false,
+          products: { create: productIds.map((productId, position) => ({ productId, position })) },
           fingerprint,
           rightsDeclaredAt: new Date(),
           reviewFlags,
-          // Se publica al toque y moderación lo revisa después (puede retirarlo). Solo espera aprobación
-          // si el texto tiene pistas de contenido ajeno o enlaces.
-          status: reviewFlags.length ? VideoStatus.PENDING_REVIEW : VideoStatus.READY,
+          // Si el texto tiene pistas (contenido ajeno, enlaces) espera a una persona. Si no, la IA lo revisa
+          // en segundos (PROCESSING) antes de publicarlo; sin IA configurada se publica al toque.
+          // Moderación humana puede retirarlo después igual.
+          status: reviewFlags.length ? VideoStatus.PENDING_REVIEW : this.ai.enabled ? VideoStatus.PROCESSING : VideoStatus.READY,
         },
         select: VIDEO_SELECT,
       });
+      if (created.status === VideoStatus.PROCESSING) void this.ai.review(created.id);
+      return presentVideo(created, user.id);
     } catch (e) {
       // mediaProviderId es único: el mismo archivo no se publica dos veces (doble toque en "Publicar").
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new BadRequestException('Ese video ya está publicado');
@@ -99,13 +122,14 @@ export class VideosService {
   }
 
   // Los videos propios en cualquier estado, con el motivo si moderación los rechazó.
-  mine(userId: string) {
-    return this.prisma.video.findMany({
+  async mine(userId: string) {
+    const rows = await this.prisma.video.findMany({
       where: { ownerId: userId, deletedAt: null },
       select: { ...VIDEO_SELECT, reviewNote: true, limited: true },
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+    return rows.map((v) => presentVideo(v, userId));
   }
 
   // ponytail: FOLLOWERS/PRIVATE se controlan aquí, pero la URL de Cloudinary es pública (aunque no adivinable).
@@ -113,7 +137,7 @@ export class VideosService {
   async findOne(viewerId: string | null, id: string) {
     const v = await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: VIDEO_SELECT });
     if (!v) throw new NotFoundException('Video no disponible');
-    return hideCounts(v, viewerId);
+    return presentVideo(v, viewerId);
   }
 
   async remove(user: AuthUser, id: string) {

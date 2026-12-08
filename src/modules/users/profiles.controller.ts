@@ -3,7 +3,7 @@ import { Response } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { BlockKind } from '@prisma/client';
-import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsEnum, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
@@ -15,6 +15,10 @@ class BlockDto {
 }
 class CursorQuery {
   @IsOptional() @IsString() @MaxLength(40) cursor?: string;
+}
+class FollowListQuery {
+  @IsOptional() @Matches(/^\d{1,6}$/) cursor?: string;
+  @IsOptional() @IsString() @MaxLength(50) q?: string;
 }
 
 // Rutas sobre "mí" (lista de bloqueos, notificaciones). Van antes que /users/:username.
@@ -47,6 +51,12 @@ export class MeSocialController {
     return this.social.removeCloseFriend(me, id);
   }
 
+  @Delete('followers/:id')
+  @ApiOperation({ summary: 'Quitar a alguien de mis seguidores (no se le avisa)' })
+  removeFollower(@CurrentUser('id') me: string, @Param('id') id: string) {
+    return this.social.removeFollower(me, id);
+  }
+
   @Get('notifications')
   notifications(@CurrentUser('id') me: string, @Query() q: CursorQuery) {
     return this.social.notifications(me, q.cursor);
@@ -76,6 +86,20 @@ export class ProfilesController {
   async videos(@CurrentUser('id') viewerId: string | undefined, @Param('username') username: string, @Query() q: CursorQuery) {
     const p = await this.social.profile(viewerId ?? null, username);
     return this.feed.profileVideos(viewerId ?? null, p.id, q.cursor);
+  }
+
+  @Get(':username/followers')
+  @OptionalAuth()
+  @ApiOperation({ summary: 'Seguidores de un perfil (buscador q, página con cursor)' })
+  followers(@CurrentUser('id') viewerId: string | undefined, @Param('username') username: string, @Query() q: FollowListQuery) {
+    return this.social.followList(viewerId ?? null, username, 'followers', q.q, Number(q.cursor) || 0);
+  }
+
+  @Get(':username/following')
+  @OptionalAuth()
+  @ApiOperation({ summary: 'Cuentas que sigue un perfil (buscador q, página con cursor)' })
+  following(@CurrentUser('id') viewerId: string | undefined, @Param('username') username: string, @Query() q: FollowListQuery) {
+    return this.social.followList(viewerId ?? null, username, 'following', q.q, Number(q.cursor) || 0);
   }
 
   @Post(':id/follow')
