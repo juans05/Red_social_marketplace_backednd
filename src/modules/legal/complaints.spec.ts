@@ -13,7 +13,7 @@ describe('ComplaintsService.create', () => {
   it('la constancia al consumidor no lleva el texto que escribió; la hoja completa va al buzón de reclamos', async () => {
     const { ComplaintsService } = await import('./complaints');
     const sent: { to: string; text: string }[] = [];
-    const prisma = { complaint: { create: async ({ data }: any) => ({ ...data, id: 1, createdAt: new Date() }) } };
+    const prisma = { complaint: { create: async ({ data }: any) => ({ ...data, id: 1, createdAt: new Date() }), count: async () => 1 } };
     const mail = { send: async (to: string, _s: string, _h: string, text: string) => void sent.push({ to, text }) };
     const config = { get: () => 'reclamos@tapza.pe' };
     const svc = new ComplaintsService(prisma as any, mail as any, config as any);

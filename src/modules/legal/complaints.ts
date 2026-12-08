@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Injectable, Logger, NotFoundException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Header, Headers, HttpCode, Injectable, Logger, NotFoundException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeEndpoint, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -103,8 +103,10 @@ export class ComplaintsService {
     ].join('\n\n');
     // La hoja ya quedó guardada: si un correo falla se registra y se puede reenviar, pero no se pierde el reclamo.
     const inbox = this.config.get<string>('RECLAMOS_EMAIL');
+    // Tope de 3 constancias por día al mismo correo: el formulario no sirve para llenar el buzón de otra persona.
+    const today = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     await Promise.allSettled([
-      this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, pre(receipt), receipt),
+      today > 3 ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, pre(receipt), receipt),
       inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
     return { n, email: c.email, summary };
@@ -140,7 +142,9 @@ export class ComplaintsPageController {
   @Post() @HttpCode(200) @ApiExcludeEndpoint()
   @Throttle({ default: { limit: 5, ttl: 3_600_000 } })
   @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
-  async submit(@Body() dto: ComplaintDto) {
+  async submit(@Body() dto: ComplaintDto, @Headers('sec-fetch-site') site?: string) {
+    // Solo desde nuestro propio formulario: otra web no puede enviar una hoja a nombre del visitante.
+    if (site && site !== 'same-origin') throw new ForbiddenException('Envía la hoja desde el formulario de Tapza');
     const { n, email, summary } = await this.complaints.create(dto);
     return shell('Reclamo registrado', `<h1>Registramos tu hoja N.º ${n}</h1>
 <p>Te enviamos la constancia a <b>${esc(email)}</b>. <b>Guarda o imprime esta página</b>: es la copia de tu hoja.</p>
