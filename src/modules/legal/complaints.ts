@@ -80,7 +80,7 @@ export class ComplaintsService {
 
   async create(dto: ComplaintDto) {
     const c = await this.prisma.complaint.create({
-      data: { ...dto, phone: dto.phone || null, guardianName: dto.guardianName || null, amount: dto.amount || null },
+      data: { ...dto, email: dto.email.trim().toLowerCase(), phone: dto.phone || null, guardianName: dto.guardianName || null, amount: dto.amount || null },
     });
     const n = number(c.id, c.createdAt);
     const summary = [
@@ -96,7 +96,14 @@ export class ComplaintsService {
     const inbox = this.config.get<string>('RECLAMOS_EMAIL');
     // El correo del consumidor no está verificado: tope de 3 constancias por día al mismo correo para que el
     // formulario no sirva para mandar texto libre a terceros. La hoja se guarda igual y llega a RECLAMOS_EMAIL.
-    const sentToday = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
+    // Cuenta también las variantes con +etiqueta (juan+1@x.com llega al mismo buzón que juan@x.com).
+    const [local, domain] = [c.email.slice(0, c.email.lastIndexOf('@')).split('+')[0], c.email.slice(c.email.lastIndexOf('@'))];
+    const sentToday = await this.prisma.complaint.count({
+      where: {
+        createdAt: { gte: new Date(Date.now() - 86_400_000) },
+        OR: [{ email: local + domain }, { email: { startsWith: `${local}+`, endsWith: domain } }],
+      },
+    });
     await Promise.allSettled([
       sentToday > 3 ? Promise.reject(new Error(`tope diario de constancias a ${c.email}`)) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, html, summary),
       inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, html, summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
