@@ -464,6 +464,11 @@ model Store {
   deliveryFee         Decimal?           @db.Decimal(10, 2) // delivery en su zona
   deliveryArea        String?            @db.VarChar(120) // p. ej. "Lima Metropolitana"
   shippingFee         Decimal?           @db.Decimal(10, 2) // envío a provincia (Olva, Shalom…)
+  // Verificación para vender en LIVE: documentos privados en Cloudinary (purpose kyc), los revisa un admin.
+  ruc                 String?            @db.VarChar(11) // opcional: solo si es negocio formal
+  selfieDocId         String? // selfie sosteniendo el DNI
+  businessPhotoIds    String[]           @default([]) // fotos del local o de la mercadería (1 a 3)
+  verificationNote    String?            @db.VarChar(300) // motivo del rechazo, lo ve la tienda
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 

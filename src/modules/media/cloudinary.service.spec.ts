@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { CloudinaryService } from './cloudinary.service';
+import { deliverySignature } from './cloudinary.service';
 
 const svc = (secret = 'abcd') =>
   new CloudinaryService({ get: (k: string) => ({ CLOUDINARY_CLOUD_NAME: 'demo', CLOUDINARY_API_KEY: '123', CLOUDINARY_API_SECRET: secret })[k] } as ConfigService);
@@ -64,5 +65,11 @@ describe('CloudinaryService', () => {
       respond({ ...base, public_id: 'liveza/dev/avatar/u1/a', resource_type: 'image', format: 'gif' });
       await expect(svc().verifyUpload('u1', 'avatar', 'liveza/dev/avatar/u1/a')).rejects.toMatchObject({ response: { code: 'MEDIA_INVALID' } });
     });
+  });
+});
+
+describe('deliverySignature', () => {
+  it('matches the worked example in Cloudinary docs', () => {
+    expect(deliverySignature('c_fill,w_300,h_250/e_grayscale/sample-authenticated.png', 'abcd')).toBe('iDy_JeBq');
   });
 });

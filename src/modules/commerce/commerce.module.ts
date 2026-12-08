@@ -8,7 +8,7 @@ import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommerceService } from './commerce.service';
 import {
-  CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDto, UpdateProductDto, VerificationDto,
+  CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, UpdateProductDto, VerificationDto,
 } from './dto';
 
 @ApiTags('Tiendas')
@@ -25,6 +25,13 @@ class StoresController {
   @ApiOperation({ summary: 'Abrir o editar mi tienda (la cuenta pasa a vendedora). Yape/Plin son de la tienda: el pago no pasa por LIVEZA' })
   saveStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto) {
     return this.commerce.saveStore(user, dto);
+  }
+
+  @Put('stores/me/documents') @Auth()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Enviar documentos para verificar mi tienda: selfie con DNI, fotos del negocio y RUC opcional' })
+  submitDocuments(@CurrentUser() user: AuthUser, @Body() dto: StoreDocumentsDto) {
+    return this.commerce.submitDocuments(user, dto);
   }
 
   @Get('stores/:slug')

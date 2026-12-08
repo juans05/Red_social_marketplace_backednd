@@ -6,7 +6,7 @@ import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
-import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDto, UpdateProductDto } from './dto';
+import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, UpdateProductDto } from './dto';
 import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, orderTotals } from './pricing';
 
 type Tx = Prisma.TransactionClient;
@@ -62,8 +62,34 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- Tienda ----------
 
-  myStore(userId: string) {
-    return this.prisma.store.findUnique({ where: { ownerId: userId }, select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true } });
+  async myStore(userId: string) {
+    const s = await this.prisma.store.findUnique({
+      where: { ownerId: userId },
+      select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true },
+    });
+    if (!s) return null;
+    // Los documentos son privados: a la tienda solo se le dice qué envió, no se le devuelven los archivos.
+    const { selfieDocId, businessPhotoIds, ...rest } = s;
+    return { ...rest, documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length } };
+  }
+
+  // La tienda envía (o corrige) sus documentos y vuelve a la cola de verificación.
+  async submitDocuments(user: AuthUser, dto: StoreDocumentsDto) {
+    const store = await this.prisma.store.findUnique({ where: { ownerId: user.id }, select: { id: true, verificationStatus: true } });
+    if (!store) throw new NotFoundException('Primero abre tu tienda');
+    const ids = [...new Set([dto.selfiePublicId, ...dto.businessPhotoIds])];
+    await Promise.all(ids.map((id) => this.cloudinary.verifyUpload(user.id, 'kyc', id)));
+    await this.prisma.store.update({
+      where: { id: store.id },
+      data: {
+        ruc: dto.ruc || null,
+        selfieDocId: dto.selfiePublicId,
+        businessPhotoIds: [...new Set(dto.businessPhotoIds)],
+        // Una tienda ya aprobada sigue aprobada al actualizar documentos; una rechazada vuelve a revisión.
+        ...(store.verificationStatus !== VerificationStatus.APPROVED && { verificationStatus: VerificationStatus.PENDING, verificationNote: null }),
+      },
+    });
+    return this.myStore(user.id);
   }
 
   // Abrir tienda convierte la cuenta en vendedora. La verificación (para vender en LIVE) la aprueba el equipo.
@@ -147,8 +173,15 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   async setVerification(actorId: string, storeId: string, status: VerificationStatus, reason: string, ip: string) {
     return this.prisma.$transaction(async (tx) => {
-      const before = await tx.store.findUniqueOrThrow({ where: { id: storeId }, select: { verificationStatus: true } });
-      const s = await tx.store.update({ where: { id: storeId }, data: { verificationStatus: status }, select: { id: true, verificationStatus: true, ownerId: true } });
+      const before = await tx.store.findUniqueOrThrow({ where: { id: storeId }, select: { verificationStatus: true, selfieDocId: true, businessPhotoIds: true } });
+      if (status === VerificationStatus.APPROVED && (!before.selfieDocId || !before.businessPhotoIds.length)) {
+        throw new BadRequestException({ code: 'STORE_DOCUMENTS_MISSING', message: 'La tienda todavía no envió su selfie con DNI y fotos del negocio' });
+      }
+      const s = await tx.store.update({
+        where: { id: storeId },
+        data: { verificationStatus: status, verificationNote: status === VerificationStatus.REJECTED ? reason : null },
+        select: { id: true, verificationStatus: true, ownerId: true },
+      });
       await tx.auditLog.create({ data: { actorId, action: 'store.verification', entityType: 'store', entityId: storeId, before, after: { verificationStatus: status }, reason, ipAddress: ip } });
       await tx.notification.create({ data: { userId: s.ownerId, type: NotificationType.SYSTEM, payload: { kind: 'STORE_VERIFICATION', status, reason } } });
       return s;
@@ -159,18 +192,25 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   // ponytail: tope de 100 por estado; paginar si hay más tiendas en cola.
   async adminStores(status?: VerificationStatus) {
     const stores = await this.prisma.store.findMany({
-      where: status ? { verificationStatus: status } : {},
+      // En «por aprobar» solo las que ya enviaron documentos.
+      where: status ? { verificationStatus: status, ...(status === VerificationStatus.PENDING && { selfieDocId: { not: null } }) } : {},
       orderBy: { createdAt: status === VerificationStatus.PENDING ? 'asc' : 'desc' },
       take: 100,
       select: {
         id: true, name: true, slug: true, verificationStatus: true, yapeNumber: true, plinNumber: true, createdAt: true,
-        pickupAddress: true, deliveryFee: true, shippingFee: true,
-        owner: { select: { id: true, username: true, displayName: true } }, _count: { select: { products: true } },
+        pickupAddress: true, deliveryFee: true, shippingFee: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true,
+        owner: { select: { id: true, username: true, displayName: true, birthDate: true, createdAt: true } }, _count: { select: { products: true } },
       },
     });
     const sums = await this.prisma.creditLedger.groupBy({ by: ['userId'], where: { userId: { in: stores.map((s) => s.owner.id) } }, _sum: { secondsDelta: true } });
     const balance = new Map(sums.map((r) => [r.userId, r._sum.secondsDelta ?? 0]));
-    return stores.map((s) => ({ ...s, balanceSeconds: balance.get(s.owner.id) ?? 0 }));
+    return stores.map(({ selfieDocId, businessPhotoIds, ...s }) => ({
+      ...s,
+      balanceSeconds: balance.get(s.owner.id) ?? 0,
+      // Enlaces firmados a los documentos privados: solo este panel de admin los recibe.
+      selfieUrl: selfieDocId ? this.cloudinary.privateImageUrl(selfieDocId) : null,
+      businessPhotoUrls: businessPhotoIds.map((id) => this.cloudinary.privateImageUrl(id)),
+    }));
   }
 
   // ---------- Productos ----------

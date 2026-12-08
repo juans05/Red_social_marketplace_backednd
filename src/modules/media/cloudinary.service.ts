@@ -2,23 +2,29 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'crypto';
 
-export type MediaPurpose = 'avatar' | 'cover' | 'video' | 'product' | 'receipt';
+export type MediaPurpose = 'avatar' | 'cover' | 'video' | 'product' | 'receipt' | 'kyc';
 type ResourceType = 'image' | 'video';
 
 // Reglas por tipo de archivo (RF-004 y §12.1: formato, tamaño y duración validados en servidor).
 // Los topes de tamaño son los del plan Free de Cloudinary.
-export const MEDIA_RULES: Record<MediaPurpose, { type: ResourceType; formats: string[]; maxBytes: number; maxSeconds?: number }> = {
+export const MEDIA_RULES: Record<MediaPurpose, { type: ResourceType; formats: string[]; maxBytes: number; maxSeconds?: number; private?: true }> = {
   avatar: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 5 * 1024 * 1024 },
   cover: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 },
   video: { type: 'video', formats: ['mp4', 'mov', 'webm'], maxBytes: 100 * 1024 * 1024, maxSeconds: 300 },
   product: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 },
   receipt: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024 }, // captura del Yape/Plin
+  // Documentos para verificar una tienda (selfie con DNI, fotos del negocio): privados, solo con enlace firmado.
+  kyc: { type: 'image', formats: ['jpg', 'jpeg', 'png', 'webp', 'heic'], maxBytes: 10 * 1024 * 1024, private: true },
 };
 
 export type CloudinaryResource = {
   public_id: string; version: number; format: string; bytes: number; resource_type: ResourceType;
   width?: number; height?: number; duration?: number; secure_url: string;
 };
+
+/** Firma de un enlace de entrega: SHA-1 de «ruta + secret», base64 URL-safe, primeros 8 caracteres. */
+export const deliverySignature = (path: string, secret: string) =>
+  createHash('sha1').update(path + secret).digest('base64url').slice(0, 8);
 
 @Injectable()
 export class CloudinaryService {
@@ -55,6 +61,7 @@ export class CloudinaryService {
       overwrite: 'false',
       public_id: this.prefix(purpose, userId) + randomBytes(12).toString('hex'),
       timestamp: Math.floor(Date.now() / 1000), // Cloudinary rechaza firmas de más de 1 h
+      ...(rule.private && { type: 'authenticated' }), // firmado: el cliente no puede subirlo como público
     };
     return {
       uploadUrl: `https://api.cloudinary.com/v1_1/${cloud}/${rule.type}/upload`,
@@ -75,7 +82,7 @@ export class CloudinaryService {
     const { cloud, key, secret } = this.creds;
     // Sin media_metadata=true la Admin API no devuelve la duración de los videos.
     const meta = rule.maxSeconds ? '?media_metadata=true' : '';
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/resources/${rule.type}/upload/${publicId}${meta}`, {
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/resources/${rule.type}/${rule.private ? 'authenticated' : 'upload'}/${publicId}${meta}`, {
       headers: { Authorization: 'Basic ' + Buffer.from(`${key}:${secret}`).toString('base64') },
       signal: AbortSignal.timeout(10_000),
     });
@@ -89,23 +96,31 @@ export class CloudinaryService {
       : rule.maxSeconds && !(typeof r.duration === 'number' && r.duration <= rule.maxSeconds) ? `Supera ${rule.maxSeconds} segundos o no se pudo leer su duración`
       : null;
     if (problem) {
-      await this.destroy(rule.type, publicId); // no dejar archivos inválidos ocupando cuota
+      await this.destroy(rule.type, publicId, rule.private ? 'authenticated' : undefined); // no dejar archivos inválidos ocupando cuota
       throw new BadRequestException({ code: 'MEDIA_INVALID', message: problem });
     }
     return r;
   }
 
   // Borrado best effort: un fallo se registra y no rompe la operación de dominio.
-  async destroy(type: ResourceType, publicId: string) {
+  async destroy(type: ResourceType, publicId: string, delivery?: 'authenticated') {
     try {
       const { cloud, key } = this.creds;
-      const params = { invalidate: 'true', public_id: publicId, timestamp: Math.floor(Date.now() / 1000) };
+      const params = { invalidate: 'true', public_id: publicId, timestamp: Math.floor(Date.now() / 1000), ...(delivery && { type: delivery }) };
       const body = new URLSearchParams({ ...params, timestamp: String(params.timestamp), api_key: key, signature: this.sign(params) });
       const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/${type}/destroy`, { method: 'POST', body, signal: AbortSignal.timeout(10_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
     } catch (e) {
       this.log.warn(`No se borró ${publicId} de Cloudinary: ${(e as Error).message}`);
     }
+  }
+
+  // Enlace a una imagen privada (kyc). Solo se entrega a administradores.
+  // ponytail: la firma de Cloudinary no vence; si el enlace se filtra sigue sirviendo. Pasar a
+  // private_download_url con expires_at (o token auth, plan Advanced) si hace falta caducidad.
+  privateImageUrl(publicId: string, t = 'c_limit,w_1200') {
+    const path = `${t}/${publicId}.jpg`;
+    return `https://res.cloudinary.com/${this.creds.cloud}/image/authenticated/s--${deliverySignature(path, this.creds.secret)}--/${path}`;
   }
 
   // URLs de entrega con transformación: el original nunca se sirve tal cual.

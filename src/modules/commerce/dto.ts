@@ -133,6 +133,16 @@ export class OrdersQuery {
   @IsOptional() @IsIn(Object.values(OrderStatus)) status?: OrderStatus;
 }
 
+/** Documentos para que el equipo verifique la tienda (los archivos se suben antes con purpose=kyc). */
+export class StoreDocumentsDto {
+  @ApiPropertyOptional({ description: 'RUC (11 dígitos, empieza en 10 o 20). Solo si es negocio formal' })
+  @IsOptional() @Matches(/^(10|20)\d{9}$/, { message: 'RUC inválido: son 11 dígitos y empieza en 10 o 20' }) ruc?: string | null;
+  @ApiProperty({ description: 'public_id de la selfie sosteniendo el DNI' })
+  @IsString() @MaxLength(200) selfiePublicId: string;
+  @ApiProperty({ description: 'public_id de 1 a 3 fotos del negocio o la mercadería' })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(3) @IsString({ each: true }) @MaxLength(200, { each: true }) businessPhotoIds: string[];
+}
+
 export class VerificationDto {
   @IsIn(Object.values(VerificationStatus)) status: VerificationStatus;
   @IsString() @Length(3, 300) reason: string;

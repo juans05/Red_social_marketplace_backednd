@@ -112,11 +112,27 @@ describe('CommerceService.sweep', () => {
 describe('CommerceService.adminStores', () => {
   it('joins each store with its owner\'s LIVE minutes (0 when the owner has none)', async () => {
     const prisma = {
-      store: { findMany: async () => [{ id: 's1', owner: { id: 'u1' } }, { id: 's2', owner: { id: 'u2' } }] },
+      store: {
+        findMany: async () => [
+          { id: 's1', owner: { id: 'u1' }, selfieDocId: 'kyc/selfie', businessPhotoIds: ['kyc/local'] },
+          { id: 's2', owner: { id: 'u2' }, selfieDocId: null, businessPhotoIds: [] },
+        ],
+      },
       creditLedger: { groupBy: async () => [{ userId: 'u1', _sum: { secondsDelta: 7200 } }] },
     };
-    const svc = new CommerceService(prisma as any, {} as any);
+    const cloudinary = { privateImageUrl: (id: string) => `signed:${id}` };
+    const svc = new CommerceService(prisma as any, cloudinary as any);
     const r = await svc.adminStores();
     expect(r.map((s) => [s.id, s.balanceSeconds])).toEqual([['s1', 7200], ['s2', 0]]);
+    // Los documentos privados salen solo como enlaces firmados, nunca su public_id.
+    expect(r[0]).toMatchObject({ selfieUrl: 'signed:kyc/selfie', businessPhotoUrls: ['signed:kyc/local'] });
+    expect(r[1]).toMatchObject({ selfieUrl: null, businessPhotoUrls: [] });
+    expect(r[0]).not.toHaveProperty('selfieDocId');
+  });
+
+  it('cannot approve a store that has not sent its documents', async () => {
+    const tx = { store: { findUniqueOrThrow: async () => ({ verificationStatus: 'PENDING', selfieDocId: null, businessPhotoIds: [] }) } };
+    const svc = new CommerceService({ $transaction: (f: any) => f(tx) } as any, {} as any);
+    await expect(svc.setVerification('admin', 's1', 'APPROVED' as any, 'ok', '1.1.1.1')).rejects.toMatchObject({ response: { code: 'STORE_DOCUMENTS_MISSING' } });
   });
 });
