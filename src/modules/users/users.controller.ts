@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Patch, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Patch, Put } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UsersService } from './users.service';
 import { UpdateUserDto } from './dto/update-user.dto';
-import { PublicIdDto } from './dto/avatar.dto';
+import { DeleteMeDto, PublicIdDto } from './dto/avatar.dto';
 
 @ApiTags('Users')
 @Controller('users')
@@ -22,6 +23,13 @@ export class UsersController {
   @ApiOperation({ summary: 'Actualizar perfil' })
   updateMe(@CurrentUser('id') userId: string, @Body() dto: UpdateUserDto) {
     return this.users.updateMe(userId, dto);
+  }
+
+  @Delete('me') @HttpCode(204)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Eliminar mi cuenta (confirmando la contraseña). Anonimiza el perfil y cierra sesiones, tienda y comunidades' })
+  deleteMe(@CurrentUser('id') userId: string, @Body() dto: DeleteMeDto) {
+    return this.users.deleteMe(userId, dto.password);
   }
 
   @Put('me/avatar')

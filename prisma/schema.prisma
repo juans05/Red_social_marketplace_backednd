@@ -42,6 +42,7 @@ model User {
   status          UserStatus @default(PENDING_VERIFICATION)
   emailVerifiedAt DateTime?
   termsAcceptedAt DateTime?
+  birthDate       DateTime? @db.Date // obligatoria al registrarse: Tapza es solo para mayores de 18
   mfaSecret       String? // secreto TOTP cifrado con AES-256-GCM (MFA_ENCRYPTION_KEY)
   mfaEnabledAt    DateTime? // MFA obligatorio para usar permisos ADMIN
 
@@ -1329,4 +1330,34 @@ model DirectMessage {
 
   @@index([conversationId, createdAt])
   @@map("direct_messages")
+}
+
+// Libro de Reclamaciones virtual (Ley 32495). id = número correlativo de la hoja.
+enum ComplaintKind {
+  RECLAMO // disconformidad con el producto o servicio
+  QUEJA // malestar con la atención
+}
+
+model Complaint {
+  id              Int           @id @default(autoincrement())
+  kind            ComplaintKind
+  fullName        String
+  docNumber       String
+  address         String
+  phone           String?
+  email           String
+  guardianName    String? // padre, madre o tutor si es menor de edad
+  itemType        String // PRODUCTO o SERVICIO
+  amount          Decimal?      @db.Decimal(12, 2)
+  itemDescription String
+  detail          String
+  request         String
+  userId          String? // sin relación: la hoja se conserva aunque la cuenta se elimine
+  response        String?
+  respondedAt     DateTime?
+  respondedById   String?
+  createdAt       DateTime      @default(now())
+
+  @@index([respondedAt, createdAt])
+  @@map("complaints")
 }

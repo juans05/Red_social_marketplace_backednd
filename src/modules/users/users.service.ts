@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, UserRole } from '@prisma/client';
+import { LiveStatus, OrderStatus, Prisma, StoreStatus, UserRole, UserStatus } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -52,6 +54,37 @@ export class UsersService {
     const old = this.cloudinary.publicIdFromUrl(previous);
     if (old && old !== publicId) void this.cloudinary.destroy('image', old);
     return user;
+  }
+
+  // Eliminar cuenta (lo exige Google Play): se anonimiza en vez de borrar filas, porque pedidos, pagos y
+  // monedas deben conservarse por ley. Con status DELETED su contenido ya no se muestra (HIDDEN_OWNER).
+  async deleteMe(id: string, password: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id }, select: { passwordHash: true } });
+    if (!(await bcrypt.compare(password, user.passwordHash))) throw new BadRequestException('Contraseña incorrecta') // no 401: la app lo leería como sesión vencida;
+    const [openOrders, live] = await Promise.all([
+      this.prisma.order.count({
+        where: { store: { ownerId: id }, status: { in: [OrderStatus.PAYMENT_UNDER_REVIEW, OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED] } },
+      }),
+      this.prisma.liveSession.count({ where: { hostId: id, status: { notIn: [LiveStatus.DRAFT, LiveStatus.ENDED, LiveStatus.FAILED] } } }),
+    ]);
+    if (openOrders) throw new ConflictException(`Tu tienda tiene ${openOrders} pedido(s) por completar. Entrégalos o cancélalos antes de eliminar la cuenta.`);
+    if (live) throw new ConflictException('Termina tu LIVE antes de eliminar la cuenta.');
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id },
+        data: {
+          status: UserStatus.DELETED, deletedAt: now,
+          email: `eliminado-${id}@liveza.invalid`, username: `eliminado_${id}`, displayName: 'Cuenta eliminada',
+          phone: null, bio: null, website: null, avatarUrl: null, mfaSecret: null, mfaEnabledAt: null,
+          passwordHash: await bcrypt.hash(randomUUID(), 4), // nadie vuelve a entrar con la contraseña anterior
+        },
+      }),
+      this.prisma.userSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: now } }),
+      this.prisma.pushToken.deleteMany({ where: { userId: id } }),
+      this.prisma.store.updateMany({ where: { ownerId: id }, data: { status: StoreStatus.CLOSED } }),
+      this.prisma.community.updateMany({ where: { ownerId: id, deletedAt: null }, data: { deletedAt: now } }),
+    ]);
   }
 
   async setRoles(actorId: string, id: string, dto: SetRolesDto, ip: string) {

@@ -1,5 +1,5 @@
 import { applyDecorators } from '@nestjs/common';
-import { Equals, IsEmail, IsString, MinLength, MaxLength, Matches, IsOptional } from 'class-validator';
+import { Equals, IsDateString, IsEmail, IsString, MinLength, MaxLength, Matches, IsOptional } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export const StrongPassword = () =>
@@ -34,6 +34,12 @@ export class RegisterDto {
   @MaxLength(30)
   @Matches(/^[a-zA-Z0-9_]+$/)
   username?: string;
+
+  // Tapza es solo para mayores de 18: el servicio rechaza a los menores.
+  @ApiProperty({ example: '2000-01-31' })
+  @IsDateString({ strict: true }, { message: 'Fecha de nacimiento inválida' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Fecha de nacimiento inválida' })
+  birthDate: string;
 
   // RF-001: aceptación explícita de términos y privacidad.
   @ApiProperty({ example: true })

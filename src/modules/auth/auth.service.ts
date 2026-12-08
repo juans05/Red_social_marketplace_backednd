@@ -14,9 +14,15 @@ import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ResetPasswordDto } from './dto/codes.dto';
 
 const hash = (t: string) => createHash('sha256').update(t).digest('hex');
-const blocked = (s: UserStatus) => s === UserStatus.BANNED || s === UserStatus.SUSPENDED;
+const blocked = (s: UserStatus) => s === UserStatus.BANNED || s === UserStatus.SUSPENDED || s === UserStatus.DELETED;
 // Se compara contra esto cuando el email no existe: el tiempo de respuesta no revela si la cuenta existe.
 const DUMMY_HASH = bcrypt.hashSync('timing-equalizer', 12);
+/** ¿Cumplió 18 años al día de hoy? birth = 'AAAA-MM-DD'. */
+export const isAdult = (birth: string, now = new Date()) => {
+  const d = new Date(`${birth}T00:00:00Z`);
+  d.setUTCFullYear(d.getUTCFullYear() + 18);
+  return d <= now;
+};
 const INVALID_CODE = 'Código inválido o expirado';
 
 export const PUBLIC_USER = {
@@ -37,12 +43,13 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto) {
+    if (!isAdult(dto.birthDate)) throw new BadRequestException('Tapza es solo para mayores de 18 años');
     const username = dto.username ?? dto.email.split('@')[0];
     const existing = await this.prisma.user.findFirst({ where: { OR: [{ email: dto.email }, { username }] } });
     if (existing) throw new ConflictException('Email or username already exists');
     const passwordHash = await bcrypt.hash(dto.password, 12);
     const user = await this.prisma.user.create({
-      data: { email: dto.email, username, displayName: dto.fullName, passwordHash, roles: [UserRole.VIEWER], termsAcceptedAt: new Date() },
+      data: { email: dto.email, username, displayName: dto.fullName, passwordHash, roles: [UserRole.VIEWER], termsAcceptedAt: new Date(), birthDate: new Date(dto.birthDate) },
       select: PUBLIC_USER,
     });
     // Si el correo falla, la cuenta igual se crea y el usuario puede pedir reenvío.

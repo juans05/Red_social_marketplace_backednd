@@ -4,7 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Reflector } from '@nestjs/core';
 import * as bcrypt from 'bcrypt';
 import { CodePurpose, UserRole, UserStatus } from '@prisma/client';
-import { AuthService } from './auth.service';
+import { AuthService, isAdult } from './auth.service';
 import { CodesService } from './codes.service';
 import { RolesGuard } from './guards/roles.guard';
 import { seal, totp } from './totp';
@@ -219,5 +219,15 @@ describe('RolesGuard', () => {
     const mod = new RolesGuard({ getAllAndOverride: () => [UserRole.MODERATOR, UserRole.ADMIN] } as unknown as Reflector);
     expect(() => mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: false }))).toThrow(ForbiddenException);
     expect(mod.canActivate(ctx({ roles: [UserRole.MODERATOR], mfa: true }))).toBe(true);
+  });
+});
+
+describe('isAdult (solo mayores de 18)', () => {
+  const now = new Date('2026-12-08T12:00:00Z');
+  it('cumple 18 hoy: entra', () => expect(isAdult('2008-12-08', now)).toBe(true));
+  it('cumple 18 mañana: no entra', () => expect(isAdult('2008-12-09', now)).toBe(false));
+  it('adulto y menor claros', () => {
+    expect(isAdult('1990-05-01', now)).toBe(true);
+    expect(isAdult('2015-01-01', now)).toBe(false);
   });
 });

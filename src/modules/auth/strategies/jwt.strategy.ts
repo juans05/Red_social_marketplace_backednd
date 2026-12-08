@@ -21,7 +21,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   // Roles y estado se leen de la BD en cada petición: un cambio de rol o un baneo aplica de inmediato.
   async validate(payload: { sub: string; mfa?: boolean }) {
     const user = await this.prisma.user.findUnique({ where: { id: payload.sub }, select: { ...PUBLIC_USER, status: true } });
-    if (!user || user.status === UserStatus.BANNED || user.status === UserStatus.SUSPENDED) {
+    if (!user || user.status === UserStatus.BANNED || user.status === UserStatus.SUSPENDED || user.status === UserStatus.DELETED) {
       throw new UnauthorizedException('User not found or banned');
     }
     return { ...user, mfa: payload.mfa === true };
