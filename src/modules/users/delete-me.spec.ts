@@ -17,7 +17,8 @@ describe('UsersService.deleteMe', () => {
       $transaction: jest.fn(async (ops: any[]) => ops),
     };
     const cloudinary = { destroy: jest.fn() };
-    return { svc: new UsersService(prisma, cloudinary as any), prisma, updates, cloudinary };
+    const payouts = { closeAccount: jest.fn() };
+    return { svc: new UsersService(prisma, cloudinary as any, payouts as any), prisma, updates, cloudinary, payouts };
   };
 
   it('pide la contraseña correcta', async () => {
@@ -32,8 +33,9 @@ describe('UsersService.deleteMe', () => {
   });
 
   it('anonimiza el perfil y cierra todo en una transacción', async () => {
-    const { svc, prisma, updates } = await setup();
+    const { svc, prisma, updates, payouts } = await setup();
     await svc.deleteMe('u1', 'Clave123');
+    expect(payouts.closeAccount).toHaveBeenCalledWith('u1'); // retiro final antes de borrar
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(updates[0].data).toMatchObject({ status: UserStatus.DELETED, email: expect.stringMatching(/^eliminado-[0-9a-f-]{36}@liveza\.invalid$/), avatarUrl: null, phone: null });
   });

@@ -80,6 +80,8 @@ model User {
   creditLedger       CreditLedger[]
   creditReservations CreditReservation[]
   walletEntries      WalletEntry[]
+  payoutAccount      PayoutAccount?
+  withdrawals        Withdrawal[]
   giftsSent          LiveGift[]           @relation("GiftSender")
   giftsReceived      LiveGift[]           @relation("GiftHost")
   chatMessages       ChatMessage[]
@@ -807,6 +809,55 @@ enum WalletEntryType {
   PURCHASE // +monedas compradas en la web
   ADJUSTMENT // ± ajuste del administrador con motivo
   GIFT // regalo en un LIVE: -monedas a quien regala, +puntos a quien transmite
+  WITHDRAWAL // -puntos apartados al pedir un retiro
+  WITHDRAWAL_REFUND // +puntos devueltos si el retiro se rechaza
+}
+
+enum WithdrawalStatus {
+  REQUESTED
+  PAID
+  REJECTED
+}
+
+// Cuenta bancaria donde quien transmite cobra sus puntos: siempre en soles y a su nombre (el de su DNI).
+model PayoutAccount {
+  userId        String   @id
+  fullName      String   @db.VarChar(120)
+  dni           String   @db.VarChar(8)
+  bank          String   @db.VarChar(40)
+  accountNumber String   @db.VarChar(20) // CCI: sirve para transferir desde cualquier banco
+  selfieDocId   String // selfie con DNI (Cloudinary privado, purpose kyc)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id])
+
+  @@map("payout_accounts")
+}
+
+// Retiro de puntos en soles, pagado a mano por el admin. Guarda una copia de los datos de cobro del momento.
+model Withdrawal {
+  id              String           @id @default(cuid())
+  userId          String
+  points          Int
+  amount          Decimal          @db.Decimal(10, 2)
+  status          WithdrawalStatus @default(REQUESTED)
+  final           Boolean          @default(false) // al eliminar la cuenta: sin mínimo e incluye los puntos en espera
+  payableFrom     DateTime // no se paga antes (los regalos en espera cumplen 14 días)
+  fullName        String           @db.VarChar(120)
+  dni             String           @db.VarChar(8)
+  bank            String           @db.VarChar(40)
+  accountNumber   String           @db.VarChar(20)
+  selfieDocId     String
+  operationNumber String?          @db.VarChar(40)
+  note            String?          @db.VarChar(300) // motivo del rechazo, lo ve quien pidió
+  reviewedById    String?
+  reviewedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  user            User             @relation(fields: [userId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@map("withdrawals")
 }
 
 // Libro inmutable (trigger en la migración): saldo de monedas = SUM(coins), ganancias = SUM(points).

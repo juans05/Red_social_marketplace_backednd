@@ -14,6 +14,7 @@ import { LiveModule } from './modules/live/live.module';
 import { CommunitiesModule } from './modules/communities/communities.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { LegalModule } from './modules/legal/legal.module';
+import { PayoutsModule } from './modules/payouts/payouts.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -41,6 +42,7 @@ import { HealthController } from './health.controller';
     CommunitiesModule,
     ChatModule,
     LegalModule,
+    PayoutsModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

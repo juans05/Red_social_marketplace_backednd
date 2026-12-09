@@ -4,6 +4,7 @@ import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
+import { PayoutsService } from '../payouts/payouts.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { SetRolesDto } from './dto/set-roles.dto';
 
@@ -24,7 +25,7 @@ const PROFILE_SELECT = {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService, private readonly payouts: PayoutsService) {}
 
   async getMe(id: string) {
     const user = await this.prisma.user.findUnique({ where: { id }, select: PROFILE_SELECT });
@@ -69,6 +70,8 @@ export class UsersService {
     ]);
     if (openOrders) throw new ConflictException(`Tu tienda tiene ${openOrders} pedido(s) por completar. Entrégalos o cancélalos antes de eliminar la cuenta.`);
     if (live) throw new ConflictException('Termina tu LIVE antes de eliminar la cuenta.');
+    // Retiro final: si registró su cuenta bancaria, se le pagan todos sus puntos aunque no lleguen al mínimo.
+    await this.payouts.closeAccount(id);
     const now = new Date();
     const docs = await this.prisma.store.findUnique({ where: { ownerId: id }, select: { selfieDocId: true, businessPhotoIds: true } });
     await this.prisma.$transaction([
