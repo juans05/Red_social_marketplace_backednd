@@ -371,7 +371,7 @@ más) se muestran además en pantalla para todos los que ven el LIVE.</li>
 <h2>4. Puntos y retiros (para quien transmite)</h2>
 <ul>
 <li>Quien recibe un regalo recibe puntos equivalentes al 50% de las monedas gastadas. 1 punto = S/ 0,05.</li>
-<li>Puedes retirar tus puntos en soles desde S/ 100 (2.000 puntos), sin comisión. Debes tener 18 años, verificar tu identidad
+<li>Puedes retirar tus puntos en soles desde S/ 380 (7.600 puntos, unos US$ 100), sin comisión. Debes tener 18 años, verificar tu identidad
 con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábiles después de aprobado el retiro.</li>
 <li>Los puntos se pueden retirar 14 días después de recibirlos. Ese plazo sirve para detectar compras de monedas con
 tarjetas robadas o desconocidas por su titular.</li>
@@ -382,7 +382,7 @@ incumplimiento de las Normas de la comunidad.</li>
 
 <h2>5. Si tu cuenta se cierra</h2>
 <p>Si eliminas tu cuenta, pierdes las monedas que no hayas usado. Antes de eliminarla puedes retirar todos tus puntos
-disponibles, aunque no lleguen al mínimo de S/ 100. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
+disponibles, aunque no lleguen al mínimo de S/ 380. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
 igual puedes retirar los puntos que ganaste. Si es por fraude, podemos anular las monedas y los puntos relacionados.</p>
 
 <h2>6. Cambios</h2>
