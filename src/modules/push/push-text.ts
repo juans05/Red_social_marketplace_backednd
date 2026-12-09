@@ -41,6 +41,8 @@ export function pushText(type: string, p: P): { title: string; body: string } {
           return { title: 'Membresía activa', body: 'Ya tienes acceso a la comunidad por 30 días' };
         case 'COMMUNITY_PAYMENT_REJECTED':
           return { title: 'Membresía', body: `Rechazaron tu pago de membresía${reason(p)}` };
+        case 'VIDEO_MUTED':
+          return { title: 'Tu video se publicó sin sonido', body: `Tenía música con derechos (${p.song})` };
         case 'STORE_VERIFICATION':
           return p.status === 'APPROVED'
             ? { title: '¡Tu tienda fue aprobada!', body: 'Ya puedes hacer LIVE de venta' }

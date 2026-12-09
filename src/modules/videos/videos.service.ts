@@ -5,7 +5,7 @@ import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { textFlags } from '../../common/content-filter';
-import { AiModerationService } from './ai-moderation.service';
+import { AiModerationService, mutedUrl } from './ai-moderation.service';
 import { presentVideo, VIDEO_PRODUCTS, visibleTo } from './feed.service';
 
 const VIDEO_SELECT = {
@@ -91,7 +91,7 @@ export class VideosService {
         data: {
           ownerId: user.id,
           mediaProviderId: video.public_id,
-          playbackUrl: urls.playbackUrl,
+          playbackUrl: dto.muteAudio ? mutedUrl(urls.playbackUrl) : urls.playbackUrl,
           thumbnailUrl: cover ? this.cloudinary.imageUrl(cover, 'c_fill,w_720,h_1280') : urls.thumbnailUrl,
           durationSeconds: video.duration ? Math.round(video.duration) : null,
           caption: dto.caption,
@@ -113,6 +113,7 @@ export class VideosService {
         select: VIDEO_SELECT,
       });
       if (created.status === VideoStatus.PROCESSING) void this.ai.review(created.id);
+      if (!dto.muteAudio) void this.ai.muteIfSong(created.id);
       return presentVideo(created, user.id);
     } catch (e) {
       // mediaProviderId es único: el mismo archivo no se publica dos veces (doble toque en "Publicar").

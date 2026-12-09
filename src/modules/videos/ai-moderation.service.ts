@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Anthropic from '@anthropic-ai/sdk';
-import { VideoStatus } from '@prisma/client';
+import { NotificationType, VideoStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 // Categorías de OpenAI Moderation que se evalúan en imágenes, con la marca que ve el moderador.
@@ -37,6 +37,17 @@ export function frameTimes(seconds: number) {
   return times;
 }
 
+/** Audio del short en mp3 (Cloudinary lo saca del video), solo los primeros 20 s: AudD reconoce hasta ~25 s por consulta. */
+export function songAudioUrl(cloud: string, publicId: string, seconds: number | null) {
+  // ponytail: solo el inicio; muestrear también el medio si se escapan canciones puestas más adelante.
+  return `https://res.cloudinary.com/${cloud}/video/upload/${(seconds ?? 0) > 20 ? 'eo_20/' : ''}${publicId}.mp3`;
+}
+
+/** Mismo video de Cloudinary sin pista de audio (ac_none). */
+export function mutedUrl(playbackUrl: string) {
+  return playbackUrl.includes('/ac_none/') ? playbackUrl : playbackUrl.replace('/upload/', '/upload/ac_none/');
+}
+
 type Frame = { b64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; score: number };
 
 const POLICY = `Eres moderador de Tapza, una red social y tienda en vivo para mayores de 18 años en Perú.
@@ -57,9 +68,11 @@ export class AiModerationService implements OnModuleInit {
   private readonly openaiKey?: string;
   private readonly claude?: Anthropic;
   private readonly cloud?: string;
+  private readonly auddToken?: string;
 
   constructor(private readonly prisma: PrismaService, config: ConfigService) {
     this.openaiKey = config.get<string>('OPENAI_API_KEY') || undefined;
+    this.auddToken = config.get<string>('AUDD_API_TOKEN') || undefined;
     const anthropicKey = config.get<string>('ANTHROPIC_API_KEY');
     if (anthropicKey) this.claude = new Anthropic({ apiKey: anthropicKey });
     this.cloud = config.get<string>('CLOUDINARY_CLOUD_NAME');
@@ -123,6 +136,32 @@ export class AiModerationService implements OnModuleInit {
     const worst = [...frames].sort((a, b) => b.score - a.score).slice(0, 6);
     const verdict = await this.askClaude(worst);
     return verdict.publish ? [] : ['IA_DUDOSO', `IA: ${(verdict.reason ?? '').slice(0, 200)}`];
+  }
+
+  /**
+   * Si el short tiene una canción conocida (AudD, como Shazam), se publica sin sonido y se avisa al autor.
+   * Corre en todo short nuevo, aparte de la revisión de fotos. Nunca lanza: sin AUDD_API_TOKEN, sin audio
+   * o con error, el video queda como está.
+   * ponytail: corre en paralelo, así que un short READY puede sonar unos segundos antes de silenciarse; esperar aquí antes de publicar si molesta.
+   */
+  async muteIfSong(videoId: string) {
+    if (!this.auddToken || !this.cloud) return;
+    try {
+      const v = await this.prisma.video.findUniqueOrThrow({ where: { id: videoId }, select: { mediaProviderId: true, durationSeconds: true, playbackUrl: true, ownerId: true } });
+      if (!v.mediaProviderId || !v.playbackUrl) return;
+      const body = new URLSearchParams({ api_token: this.auddToken, url: songAudioUrl(this.cloud, v.mediaProviderId, v.durationSeconds) });
+      const res = await fetch('https://api.audd.io/', { method: 'POST', body, signal: AbortSignal.timeout(60_000) });
+      const out = (await res.json()) as { status: string; result?: { artist: string; title: string } | null; error?: { error_message?: string } };
+      if (out.status !== 'success') throw new Error(out.error?.error_message ?? `AudD ${res.status}`);
+      if (!out.result) return;
+      const song = `${out.result.artist} – ${out.result.title}`.slice(0, 150);
+      await this.prisma.$transaction([
+        this.prisma.video.update({ where: { id: videoId }, data: { playbackUrl: mutedUrl(v.playbackUrl) } }),
+        this.prisma.notification.create({ data: { userId: v.ownerId, type: NotificationType.SYSTEM, payload: { kind: 'VIDEO_MUTED', videoId, song } } }),
+      ]);
+    } catch (e) {
+      this.log.warn(`Revisión de música falló en ${videoId}: ${(e as Error).message}`);
+    }
   }
 
   private async scoreFrame(url: string) {

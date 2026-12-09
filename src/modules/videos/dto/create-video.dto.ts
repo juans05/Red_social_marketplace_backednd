@@ -68,4 +68,9 @@ export class CreateVideoDto {
   @IsOptional()
   @IsBoolean()
   hideShares?: boolean;
+
+  @ApiPropertyOptional({ description: 'Publicar sin sonido (el autor avisó que suena música ajena)' })
+  @IsOptional()
+  @IsBoolean()
+  muteAudio?: boolean;
 }
