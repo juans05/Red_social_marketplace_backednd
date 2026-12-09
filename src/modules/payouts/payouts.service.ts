@@ -109,7 +109,8 @@ export class PayoutsService {
    */
   async request(userId: string, final = false) {
     const w = await this.reserve(userId, final);
-    if (!final) await this.notifyByEmail(userId, 'Pediste un retiro en Tapza', `Pediste retirar S/ ${soles(w.points)} a tu cuenta ${w.bank} terminada en ${w.accountNumber.slice(-4)}.`);
+    // También el final: deleteMe lo crea antes de anonimizar, así que el correo todavía existe.
+    await this.notifyByEmail(userId, final ? 'Retiro final al eliminar tu cuenta de Tapza' : 'Pediste un retiro en Tapza', `Pediste retirar S/ ${soles(w.points)} a tu cuenta ${w.bank} terminada en ${w.accountNumber.slice(-4)}.`);
     const { bank: _b, accountNumber: _a, ...out } = w;
     return out;
   }
@@ -136,7 +137,8 @@ export class PayoutsService {
       }
       const copy = { fullName: account.fullName, dni: account.dni, bank: account.bank, accountNumber: account.accountNumber, selfieDocId: account.selfieDocId };
       const w = await tx.withdrawal.create({
-        data: { userId, points, amount: soles(points), final, payableFrom: final && p.pending > 0 ? p.allReleasedAt! : now, ...copy },
+        // El final tampoco se salta las 48 h tras cambiar la cuenta, ni la espera de los regalos.
+        data: { userId, points, amount: soles(points), final, payableFrom: new Date(Math.max(now.getTime(), ready.getTime(), final && p.allReleasedAt ? p.allReleasedAt.getTime() : 0)), ...copy },
         select: { id: true, points: true, amount: true, status: true, final: true, payableFrom: true, createdAt: true, bank: true, accountNumber: true },
       });
       await tx.walletEntry.create({

@@ -93,6 +93,13 @@ describe('PayoutsService', () => {
     expect(w.payableFrom.getTime()).toBeGreaterThan(Date.now() + 11 * DAY); // el último regalo cumple 14 días en 12
   });
 
+  it('el retiro final no se salta las 48 h tras cambiar la cuenta y avisa por correo', async () => {
+    const { svc, writes } = setup({ total: 3000, account: { ...ACCOUNT, updatedAt: new Date() } });
+    await svc.closeAccount('u1');
+    expect(writes.withdrawals[0].payableFrom.getTime()).toBeGreaterThan(Date.now() + 47 * 3_600_000);
+    expect(writes.mails).toEqual(['Retiro final al eliminar tu cuenta de Tapza']);
+  });
+
   it('rechazar devuelve los puntos y avisa con el motivo', async () => {
     const { svc, writes } = setup();
     await svc.resolve('admin', 'w1', false, 'El CCI no es de la titular', '::1');
