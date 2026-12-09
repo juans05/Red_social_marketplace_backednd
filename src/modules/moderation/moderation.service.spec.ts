@@ -33,16 +33,23 @@ describe('ModerationService.reject', () => {
     };
     const prisma = { $transaction: (fn: any) => fn(tx) };
     const cloudinary = { destroy: jest.fn(), publicIdFromUrl: () => undefined };
-    return { writes, cloudinary, svc: new ModerationService(prisma as any, cloudinary as any) };
+    return { writes, cloudinary, svc: new ModerationService(prisma as any, cloudinary as any, {} as any) };
   }
   const dto = { reason: ReportReason.COPYRIGHT, note: 'Usa una canción sin licencia' };
 
-  it('takes the video down, deletes the file and records a strike without suspending', async () => {
+  it('takes the video down, keeps the file and records a strike without suspending', async () => {
     const { writes, cloudinary, svc } = setup(0);
     await expect(svc.reject('mod', 'v1', dto, '::1')).resolves.toMatchObject({ status: VideoStatus.REJECTED, ownerSuspended: false });
     expect(writes.videos[0].data.status).toBe(VideoStatus.REJECTED);
     expect(writes.actions).toEqual([expect.objectContaining({ action: ModerationActionType.WARN, videoId: 'v1', targetUserId: 'u1' })]);
     expect(writes.users).toEqual([]);
+    // Por derechos de autor el archivo se conserva para poder restaurarlo si el autor apela.
+    expect(cloudinary.destroy).not.toHaveBeenCalled();
+  });
+
+  it('deletes the file when the reason is not copyright', async () => {
+    const { cloudinary, svc } = setup(0);
+    await svc.reject('mod', 'v1', { ...dto, reason: ReportReason.VIOLENCE }, '::1');
     expect(cloudinary.destroy).toHaveBeenCalledWith('video', 'liveza/dev/video/u1/a');
   });
 
@@ -59,5 +66,53 @@ describe('ModerationService.reject', () => {
     await svc.reject('mod', 'v1', { ...dto, strike: false }, '::1');
     expect(writes.actions).toEqual([]);
     expect(writes.users).toEqual([]);
+  });
+});
+
+describe('ModerationService LIVE y productos', () => {
+  function setup() {
+    const writes: Record<string, any[]> = { reports: [], products: [], actions: [], notifications: [] };
+    const db: any = {
+      liveSession: { findUnique: async () => ({ hostId: 'host' }) },
+      product: { findFirst: async () => ({ store: { ownerId: 'host' } }), findUnique: async () => ({ store: { ownerId: 'host' } }), update: async (a: any) => writes.products.push(a) },
+      report: { create: async (a: any) => writes.reports.push(a.data), updateMany: async () => ({ count: 2 }) },
+      moderationAction: { create: async ({ data }: any) => writes.actions.push(data), count: async () => 1 },
+      notification: { create: async ({ data }: any) => writes.notifications.push(data) },
+      auditLog: { create: async () => ({}) },
+    };
+    db.$transaction = (fn: any) => fn(db);
+    const live = { end: jest.fn() };
+    return { writes, live, svc: new ModerationService(db, {} as any, live as any) };
+  }
+  const viewer = { id: 'viewer', emailVerifiedAt: new Date() } as any;
+
+  it('anyone can flag music in a LIVE without being the rights holder; nothing is cut until a moderator decides', async () => {
+    const { writes, live, svc } = setup();
+    await svc.report(viewer, { targetType: 'LIVE', targetId: 'l1', reason: ReportReason.COPYRIGHT, details: 'Suena Gasolina de fondo' } as any);
+    expect(writes.reports[0]).toMatchObject({ targetType: 'LIVE', targetId: 'l1', reason: ReportReason.COPYRIGHT });
+    expect(live.end).not.toHaveBeenCalled();
+  });
+
+  it('the owner cannot report their own LIVE', async () => {
+    const { svc } = setup();
+    await expect(svc.report({ ...viewer, id: 'host' }, { targetType: 'LIVE', targetId: 'l1', reason: ReportReason.COPYRIGHT } as any)).rejects.toThrow('propio');
+  });
+
+  it('removing a reported LIVE ends it and gives the host a strike', async () => {
+    const { writes, live, svc } = setup();
+    await svc.resolveListing('mod', 'LIVE', 'l1', { remove: true, reason: ReportReason.COPYRIGHT, note: 'Música con derechos de fondo' }, '::1');
+    expect(writes.actions[0]).toMatchObject({ action: ModerationActionType.WARN, targetUserId: 'host', liveSessionId: 'l1' });
+    expect(writes.notifications[0].payload).toMatchObject({ liveId: 'l1', decision: 'REJECTED' });
+    expect(live.end).toHaveBeenCalledWith('host', 'l1', expect.stringContaining('moderación'));
+  });
+
+  it('removing a reported product archives it; dismissing leaves it alone', async () => {
+    const { writes, svc } = setup();
+    await svc.resolveListing('mod', 'PRODUCT', 'p1', { remove: true, reason: ReportReason.ILLEGAL_GOODS, note: 'Réplica de marca' }, '::1');
+    expect(writes.products[0]).toMatchObject({ where: { id: 'p1' }, data: { status: 'ARCHIVED' } });
+    const second = setup();
+    await second.svc.resolveListing('mod', 'PRODUCT', 'p1', { remove: false }, '::1');
+    expect(second.writes.products).toEqual([]);
+    expect(second.writes.actions).toEqual([]);
   });
 });

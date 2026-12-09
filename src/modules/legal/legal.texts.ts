@@ -4,12 +4,12 @@
 
 export const BORRADOR = true; // quita el aviso amarillo cuando el abogado apruebe los textos
 
-// ponytail: datos de la empresa por completar; se muestran entre corchetes hasta entonces.
+// Lo que falta se muestra entre corchetes hasta completarlo.
 export const EMPRESA = {
-  nombre: '[RAZÓN SOCIAL]',
-  ruc: '[RUC]',
+  nombre: 'Wuarikes SAC',
+  ruc: '20616350227',
   domicilio: '[DOMICILIO LEGAL]',
-  correo: '[CORREO DE CONTACTO]',
+  correo: 'consulta@wuarikes.com',
   bancoDatos: '[NOMBRE Y CÓDIGO DE INSCRIPCIÓN DEL BANCO DE DATOS «USUARIOS»]',
 };
 export const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -57,8 +57,11 @@ de nacimiento real; al mirar sin cuenta confirmas que eres mayor de edad.</li>
 difundirlo dentro de Tapza y en enlaces que compartas. La licencia termina cuando borras el contenido o tu cuenta, salvo
 copias que debamos conservar por ley o por una denuncia en curso.</li>
 <li>Solo publica lo que tienes derecho a publicar: música, videos e imágenes de terceros requieren permiso.</li>
-<li>Los shorts se publican al momento y nuestro equipo de moderación los puede revisar después. Algunos (por ejemplo, con
-enlaces externos) quedan en revisión antes de mostrarse.</li>
+<li><b>Música:</b> Tapza no tiene licencias de música. En tus shorts y LIVE usa solo música tuya, música con permiso
+escrito de sus titulares o música libre de derechos que permita uso comercial. Esto incluye la música que suena de fondo.
+Si no, podemos silenciar o retirar el contenido o cortar el LIVE, y se suma una falta (ver la sección 11).</li>
+<li>Nuestra revisión automática mira cada short en segundos antes de mostrarlo. Algunos (por ejemplo, de cuentas nuevas,
+con enlaces externos o que la revisión marca como dudosos) quedan en revisión de una persona antes de mostrarse.</li>
 </ul>
 
 <h2>5. LIVE</h2>
@@ -72,7 +75,9 @@ súper amigos. Está prohibido grabar o difundir fuera de Tapza un LIVE que no e
 <h2>6. Tiendas y compras</h2>
 <ul>
 <li>Cuando compras a una tienda, el contrato de compraventa es <b>entre tú y la tienda</b>. Tapza es una plataforma de
-intermediación: no vende, no es dueña de los productos y no recibe el pago del pedido.</li>
+intermediación que da a las tiendas herramientas tecnológicas para vender (catálogo, LIVE, separar y pedidos): no vende,
+no es dueña de los productos, no fija sus precios, no recibe el pago del pedido (lo pagas directo a la tienda) y no cobra
+comisión por las ventas.</li>
 <li>La tienda es responsable del producto, su descripción, precio, stock, entrega, garantía legal, cambios y devoluciones
 y la emisión de comprobantes de pago, según el Código de Protección y Defensa del Consumidor (Ley N.º 29571).</li>
 <li>Tapza responde por su propio servicio de intermediación: que la app funcione, que la información que mostramos sea
@@ -122,10 +127,23 @@ Una cuenta que acumule 3 faltas graves en 90 días se suspende.</li>
 <li>Si crees que nos equivocamos, escríbenos a ${EMPRESA.correo} y revisaremos el caso.</li>
 </ul>
 
-<h2>11. Derechos de autor</h2>
-<p>Si alguien publicó en Tapza contenido tuyo sin permiso, denúncialo desde la app o escríbenos a ${EMPRESA.correo} indicando
-el contenido, la obra afectada y que eres titular de los derechos o actúas en su nombre. Retiraremos lo que corresponda y
-podremos sancionar a quien lo publicó.</p>
+<h2>11. Derechos de autor y marcas</h2>
+<p><b>Si eres titular de derechos.</b> Si alguien publicó en Tapza tu obra (canción, video, imagen, texto) o vende productos
+falsificados de tu marca, denúncialo desde la app (botón Denunciar del short, del LIVE o del producto) o escríbenos a
+${EMPRESA.correo} con: tu nombre o el de quien representas, un correo de contacto, la obra o marca afectada, el enlace o
+nombre del contenido y una declaración de que eres titular o estás autorizado y de que la información es exacta.
+Un short denunciado por su titular deja de mostrarse mientras lo revisamos.</p>
+<p><b>Si cualquiera ve algo.</b> Cualquier usuario puede avisarnos de un LIVE o producto que use música o contenido ajeno
+o venda réplicas. Esas denuncias no ocultan nada por sí solas: las revisa una persona.</p>
+<p><b>Si denuncian tu contenido.</b> Te avisamos en la app con el motivo. Si tenías permiso (por ejemplo, la música es tuya o
+tienes una licencia), escríbenos a ${EMPRESA.correo} dentro de los 30 días con la prueba. Si la denuncia era equivocada,
+restauramos el short y quitamos la falta. Podemos compartir tu respuesta con quien denunció para que lo resuelvan entre
+ustedes o ante el INDECOPI.</p>
+<p><b>Faltas.</b> Cada contenido retirado, LIVE cortado o producto retirado por derechos de autor o réplicas suma una falta.
+Con una falta no puedes hacer LIVE durante 90 días. Con 3 faltas en 90 días se suspende la cuenta. Transmitir o subir
+obras completas ajenas (partidos, películas, series, conciertos) puede cerrar la cuenta de inmediato.</p>
+<p><b>Denuncias falsas.</b> Denunciar a sabiendas algo que no infringe derechos, por ejemplo para perjudicar a la
+competencia, es una falta y puede generar responsabilidad legal.</p>
 
 <h2>12. Disponibilidad y responsabilidad</h2>
 <ul>
@@ -137,8 +155,9 @@ que la ley te reconoce como consumidor.</li>
 </ul>
 
 <h2>13. Cambios a estos Términos</h2>
-<p>Si hacemos cambios importantes te avisaremos en la app antes de que entren en vigencia. Si sigues usando Tapza después,
-se entiende que aceptas los nuevos Términos.</p>
+<p>Si hacemos cambios importantes te avisaremos en la app al menos 30 días antes de que entren en vigencia, salvo que un
+cambio lo exija la ley antes. Si sigues usando Tapza después, se entiende que aceptas los nuevos Términos; si no estás de
+acuerdo, puedes eliminar tu cuenta.</p>
 
 <h2>14. Reclamos</h2>
 <p>Tapza cuenta con un <a href="/legal/reclamaciones">Libro de Reclamaciones</a> virtual. Respondemos en un plazo máximo de
@@ -170,6 +189,9 @@ datos de tu tienda y números de cobro.</li>
 <li><b>Pagos con tarjeta:</b> los datos de la tarjeta los recibe Culqi directamente; Tapza no los ve ni los guarda. Guardamos
 el resultado del cobro.</li>
 <li><b>Monedas y retiros:</b> movimientos de monedas y puntos; para retirar, tu DNI y la cuenta donde recibirás el dinero.</li>
+<li><b>Verificación de tienda:</b> para vender en LIVE, una selfie sosteniendo tu DNI, de 1 a 3 fotos de tu negocio y tu RUC
+si lo tienes. Se guardan de forma privada: solo los ve el equipo de Tapza que verifica tiendas, cada vista queda
+registrada y nunca se muestran a otros usuarios.</li>
 <li><b>Datos técnicos:</b> dirección IP, tipo de dispositivo y app, token para enviarte notificaciones y registros de seguridad.</li>
 </ul>
 <p><b>Obligatorios y opcionales:</b> para crear la cuenta son obligatorios el correo, el nombre de usuario, el nombre, la
@@ -189,8 +211,10 @@ los eliges tú de tu galería.</p>
 <p>No vendemos tus datos ni los usamos para publicidad de terceros. Si algún día queremos enviarte publicidad o
 promociones, te pediremos un permiso aparte, que podrás negar o retirar cuando quieras sin perder tu cuenta.</p>
 <p><b>Decisiones automáticas:</b> el orden de los videos en el inicio y en Explorar se calcula con reglas automáticas simples
-(lo reciente, lo que sigues y lo que más se ve). Algunos shorts se marcan solos para revisión humana (por ejemplo, si traen
-enlaces externos). Ninguna sanción a tu cuenta se decide solo de forma automática: siempre la revisa una persona.</p>
+(lo reciente, lo que sigues y lo que más se ve). Cada short pasa por una revisión automática con inteligencia artificial que
+mira imágenes del video para detectar desnudos, violencia o autolesiones; si encuentra algo, el short no se publica hasta que
+lo revise una persona. Los comentarios con ciertas palabras prohibidas no se publican. Ninguna sanción a tu cuenta se decide
+solo de forma automática: siempre la revisa una persona.</p>
 
 <h2>3. Qué ven los demás</h2>
 <p>Tu nombre de usuario, nombre, foto, biografía, enlace y el contenido que publicas en abierto son públicos, incluso para
@@ -206,6 +230,8 @@ datos de entrega y la captura del pago que subiste.</p>
 <li>Google Firebase: notificaciones en el teléfono.</li>
 <li>Railway: servidores y base de datos.</li>
 <li>Culqi: pagos con tarjeta de membresías.</li>
+<li>OpenAI y Anthropic: revisión automática de los shorts. Reciben imágenes sacadas del video (no tu nombre, correo ni
+otros datos de tu cuenta) solo para revisarlas.</li>
 </ul>
 <p><b>Transferencia internacional:</b> varios de estos proveedores guardan los datos en servidores fuera del Perú (por
 ejemplo, en Estados Unidos o la Unión Europea). Esa transferencia es necesaria para darte el servicio, se hace con
@@ -220,6 +246,10 @@ entrega solo para atender tu pedido.</p>
 <li>Pedidos, pagos, monedas y retiros: mientras no prescriban las obligaciones tributarias y contables (en general, hasta
 5 años).</li>
 <li>Hojas del Libro de Reclamaciones: al menos 2 años.</li>
+<li>Selfie con DNI y fotos de verificación de tienda: mientras tengas tu cuenta. Si envías nuevas, borramos las anteriores;
+al eliminar tu cuenta, las borramos.</li>
+<li>Shorts retirados por una denuncia de derechos de autor: se conservan sin mostrarse hasta 1 año, por si demuestras que
+tenías permiso o lo pide una autoridad.</li>
 <li>Registros de seguridad (accesos, IP): hasta 1 año, salvo que se necesiten para una investigación o denuncia en curso.</li>
 </ul>
 
@@ -271,7 +301,8 @@ insultos, humillaciones o acoso a otra persona.</li>
 <li><b>Estafas y fraudes:</b> pedir pagos fuera de la app, cadenas, esquemas piramidales, cuentas falsas o suplantar a otra
 persona o marca.</li>
 <li><b>Datos de otros:</b> publicar DNI, teléfono, dirección u otra información privada de alguien sin su permiso.</li>
-<li><b>Contenido ajeno:</b> subir videos, música o imágenes de otros sin permiso.</li>
+<li><b>Contenido ajeno:</b> subir videos, música o imágenes de otros sin permiso, incluida la música de fondo de tus LIVE
+y shorts (usa solo música tuya o libre de derechos) y las fotos de productos copiadas de otra tienda o marca.</li>
 <li><b>Spam:</b> publicar lo mismo una y otra vez, comentarios masivos o enlaces engañosos.</li>
 </ul>
 
@@ -280,7 +311,8 @@ persona o marca.</li>
 <li>Armas, municiones y explosivos.</li>
 <li>Drogas, medicamentos que requieren receta y productos sanitarios sin registro.</li>
 <li>Alcohol y tabaco a menores; vapeadores donde la ley lo prohíba.</li>
-<li>Productos falsificados, piratas o robados.</li>
+<li>Productos falsificados, piratas o robados, incluidas las «réplicas», «AAA», «1.1» o «inspiradas en» que usen el nombre o
+el logo de una marca sin su permiso.</li>
 <li>Animales silvestres o especies protegidas.</li>
 <li>Documentos, cuentas, datos personales o servicios ilegales.</li>
 <li>Cualquier otro producto prohibido por la ley peruana.</li>
@@ -291,6 +323,8 @@ persona o marca.</li>
 <li>Quien transmite es responsable de lo que pasa en su LIVE y puede silenciar o expulsar a quien no respete.</li>
 <li>No transmitas a otras personas sin su permiso.</li>
 <li>En un LIVE de venta, muestra el producto real y su precio real.</li>
+<li>No pongas música de otros, ni siquiera de fondo: canciones de artistas, radio o playlists. Usa música tuya, libre de
+derechos o ninguna. Tampoco transmitas partidos, películas, series ni otro LIVE.</li>
 </ul>
 
 <h2>Qué pasa si no se cumplen</h2>
@@ -327,7 +361,11 @@ cuenta mientras se revisa.</p>
 <li>Durante un LIVE puedes enviar regalos a quien transmite usando tus monedas. Enviar un regalo es definitivo: no se
 puede deshacer.</li>
 <li>Un regalo es una muestra de apoyo y no obliga a quien lo recibe a darte nada a cambio.</li>
-<li>Los regalos grandes (100 monedas o más) se muestran en pantalla para todos los que ven el LIVE.</li>
+<li><b>Los regalos no son un medio de pago</b> ni una donación o colecta. Está prohibido pagar o cobrar productos, servicios o
+deudas con regalos; los productos se pagan solo por el pedido de la app. Podemos anular los puntos y sancionar la cuenta
+si se usan así.</li>
+<li>Cuando envías un regalo, tu nombre de usuario y el regalo se ven en el chat del LIVE. Los regalos grandes (100 monedas o
+más) se muestran además en pantalla para todos los que ven el LIVE.</li>
 </ul>
 
 <h2>4. Puntos y retiros (para quien transmite)</h2>
@@ -335,18 +373,22 @@ puede deshacer.</li>
 <li>Quien recibe un regalo recibe puntos equivalentes al 50% de las monedas gastadas. 1 punto = S/ 0,05.</li>
 <li>Puedes retirar tus puntos en soles desde S/ 100 (2.000 puntos), sin comisión. Debes tener 18 años, verificar tu identidad
 con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábiles después de aprobado el retiro.</li>
+<li>Los puntos se pueden retirar 14 días después de recibirlos. Ese plazo sirve para detectar compras de monedas con
+tarjetas robadas o desconocidas por su titular.</li>
 <li>Revisamos cada retiro. Podemos retener o anular puntos que provengan de fraude, contracargos, cuentas falsas o de un
 incumplimiento de las Normas de la comunidad.</li>
 <li>Lo que retiras es un ingreso tuyo. Eres responsable de declararlo y pagar los impuestos que correspondan.</li>
 </ul>
 
 <h2>5. Si tu cuenta se cierra</h2>
-<p>Si eliminas tu cuenta, pierdes las monedas y los puntos que no hayas usado o retirado: retíralos antes. Si suspendemos tu
-cuenta por fraude o por una falta grave, podemos anular monedas y puntos relacionados con esa falta.</p>
+<p>Si eliminas tu cuenta, pierdes las monedas que no hayas usado. Antes de eliminarla puedes retirar todos tus puntos
+disponibles, aunque no lleguen al mínimo de S/ 100. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
+igual puedes retirar los puntos que ganaste. Si es por fraude, podemos anular las monedas y los puntos relacionados.</p>
 
 <h2>6. Cambios</h2>
-<p>Podemos cambiar los precios de los paquetes o el valor del punto. Los cambios no afectan las monedas que ya compraste ni
-los puntos que ya ganaste, y te avisaremos antes en la app.</p>
+<p>Podemos cambiar los precios de los paquetes o el valor del punto, o dejar de ofrecer monedas y regalos. Te avisaremos en
+la app al menos 30 días antes. Los cambios no afectan las monedas que ya compraste ni los puntos que ya ganaste: si dejamos de
+ofrecer regalos, podrás usar tus monedas hasta esa fecha y retirar todos tus puntos.</p>
 `,
   },
 
@@ -371,7 +413,9 @@ confirmaremos por correo.</p>
 <li>Tu perfil (nombre, usuario, foto, biografía, enlace, teléfono) y tu acceso. Tus sesiones se cierran en todos tus
 dispositivos.</li>
 <li>Tus shorts, LIVE, comentarios y publicaciones dejan de mostrarse. Tu tienda y tus comunidades se cierran.</li>
-<li>Las monedas y los puntos que no hayas usado o retirado se pierden.</li>
+<li>La selfie con DNI y las fotos de verificación de tu tienda.</li>
+<li>Las monedas que no hayas usado se pierden. Antes de eliminar tu cuenta, retira tus puntos: puedes hacerlo aunque no
+lleguen al mínimo.</li>
 </ul>
 <h2>Qué se conserva</h2>
 <p>Los registros de pedidos, pagos y monedas, sin tus datos de perfil, el tiempo que exige la normativa tributaria y

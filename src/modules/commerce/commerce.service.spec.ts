@@ -124,9 +124,9 @@ describe('CommerceService.adminStores', () => {
     const svc = new CommerceService(prisma as any, cloudinary as any);
     const r = await svc.adminStores();
     expect(r.map((s) => [s.id, s.balanceSeconds])).toEqual([['s1', 7200], ['s2', 0]]);
-    // Los documentos privados salen solo como enlaces firmados, nunca su public_id.
-    expect(r[0]).toMatchObject({ selfieUrl: 'signed:kyc/selfie', businessPhotoUrls: ['signed:kyc/local'] });
-    expect(r[1]).toMatchObject({ selfieUrl: null, businessPhotoUrls: [] });
+    expect(r[0]).toMatchObject({ documents: { selfie: true, businessPhotos: 1 } });
+    expect(r[1]).toMatchObject({ documents: { selfie: false, businessPhotos: 0 } });
+    expect(JSON.stringify(r)).not.toContain('kyc/'); // ni ids ni enlaces: las imágenes se piden aparte
     expect(r[0]).not.toHaveProperty('selfieDocId');
   });
 

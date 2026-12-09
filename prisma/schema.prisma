@@ -42,7 +42,7 @@ model User {
   status          UserStatus @default(PENDING_VERIFICATION)
   emailVerifiedAt DateTime?
   termsAcceptedAt DateTime?
-  birthDate       DateTime? @db.Date // obligatoria al registrarse: Tapza es solo para mayores de 18
+  birthDate       DateTime?  @db.Date // obligatoria al registrarse: Tapza es solo para mayores de 18
   mfaSecret       String? // secreto TOTP cifrado con AES-256-GCM (MFA_ENCRYPTION_KEY)
   mfaEnabledAt    DateTime? // MFA obligatorio para usar permisos ADMIN
 
@@ -319,19 +319,20 @@ enum LiveStatus {
 
 // Sin stream keys: las credenciales de emisión son efímeras y las entrega el adapter, nunca se persisten.
 model LiveSession {
-  id           String     @id @default(cuid())
-  hostId       String
-  host         User       @relation(fields: [hostId], references: [id])
-  mode         LiveMode
-  status       LiveStatus @default(DRAFT)
-  title        String
-  description  String?
-  thumbnailUrl String?
-  categoryId   String?
-  category     Category?  @relation(fields: [categoryId], references: [id])
-  visibility   Visibility @default(PUBLIC)
-  storeId      String? // solo COMMERCE
-  store        Store?     @relation(fields: [storeId], references: [id])
+  id              String     @id @default(cuid())
+  hostId          String
+  host            User       @relation(fields: [hostId], references: [id])
+  mode            LiveMode
+  status          LiveStatus @default(DRAFT)
+  title           String
+  description     String?
+  thumbnailUrl    String?
+  categoryId      String?
+  category        Category?  @relation(fields: [categoryId], references: [id])
+  visibility      Visibility @default(PUBLIC)
+  rulesAcceptedAt DateTime? // vio el aviso de normas (sin música ajena) y tocó «Empezar LIVE»: prueba de que lo sabía
+  storeId         String? // solo COMMERCE
+  store           Store?     @relation(fields: [storeId], references: [id])
 
   provider          String? // p. ej. "ivs", "fake"
   providerSessionId String?

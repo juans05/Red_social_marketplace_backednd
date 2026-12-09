@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { LiveMode, Visibility } from '@prisma/client';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
 
 export class CreateLiveDto {
   @IsString() @Length(3, 80) title: string;
@@ -12,6 +12,9 @@ export class CreateLiveDto {
     description: 'PUBLIC: comunidad (todos). FRIENDS: quienes se siguen mutuamente contigo. CLOSE_FRIENDS: tu lista de súper amigos. Los dos últimos solo en LIVE social',
   })
   @IsOptional() @IsIn([Visibility.PUBLIC, Visibility.FRIENDS, Visibility.CLOSE_FRIENDS]) visibility?: Visibility;
+  // Opcional para no romper versiones viejas de la app; las que muestran el aviso lo envían.
+  @ApiProperty({ required: false, description: 'Quien transmite vio el aviso de normas (sin música ajena) antes de empezar' })
+  @IsOptional() @Equals(true) rulesAccepted?: boolean;
 }
 
 export class LiveQuery {

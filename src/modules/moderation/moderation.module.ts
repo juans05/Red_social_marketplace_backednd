@@ -1,13 +1,16 @@
-import { Body, Controller, Get, Ip, Module, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Ip, Module, Param, ParseEnumPipe, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { UserRole } from '@prisma/client';
+import { ReportTargetType, UserRole } from '@prisma/client';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
-import { ModerationService } from './moderation.service';
-import { ApproveDto, CreateReportDto, RejectDto } from './dto';
+import { LiveModule } from '../live/live.module';
+import { ListingType, ModerationService } from './moderation.service';
+import { ApproveDto, CreateReportDto, RejectDto, ResolveReportDto } from './dto';
+
+const LISTING = new ParseEnumPipe({ LIVE: ReportTargetType.LIVE, PRODUCT: ReportTargetType.PRODUCT });
 
 @ApiTags('Reports')
 @Controller('reports')
@@ -74,9 +77,28 @@ class MessageModerationController {
   }
 }
 
+@ApiTags('Moderation')
+@Controller('moderation/reports')
+@Auth(UserRole.MODERATOR, UserRole.ADMIN)
+class ListingModerationController {
+  constructor(private readonly moderation: ModerationService) {}
+
+  @Get(':type')
+  @ApiOperation({ summary: 'LIVE o productos (type = LIVE | PRODUCT) con denuncias abiertas' })
+  queue(@Param('type', LISTING) type: ListingType) {
+    return this.moderation.listingQueue(type);
+  }
+
+  @Post(':type/:id/resolve')
+  @ApiOperation({ summary: 'Cortar el LIVE / retirar el producto y sumar strike, o descartar las denuncias (auditado)' })
+  resolve(@CurrentUser('id') actorId: string, @Param('type', LISTING) type: ListingType, @Param('id') id: string, @Body() dto: ResolveReportDto, @Ip() ip: string) {
+    return this.moderation.resolveListing(actorId, type, id, dto, ip);
+  }
+}
+
 @Module({
-  imports: [MediaModule],
-  controllers: [ReportsController, ModerationController, MessageModerationController],
+  imports: [MediaModule, LiveModule],
+  controllers: [ReportsController, ModerationController, MessageModerationController, ListingModerationController],
   providers: [ModerationService],
 })
 export class ModerationModule {}

@@ -12,11 +12,12 @@ describe('UsersService.deleteMe', () => {
       liveSession: { count: async () => lives },
       userSession: { updateMany: (a: any) => a },
       pushToken: { deleteMany: (a: any) => a },
-      store: { updateMany: (a: any) => a },
+      store: { updateMany: (a: any) => a, findUnique: async () => ({ selfieDocId: 'kyc/selfie', businessPhotoIds: ['kyc/local'] }) },
       community: { updateMany: (a: any) => a },
       $transaction: jest.fn(async (ops: any[]) => ops),
     };
-    return { svc: new UsersService(prisma, {} as any), prisma, updates };
+    const cloudinary = { destroy: jest.fn() };
+    return { svc: new UsersService(prisma, cloudinary as any), prisma, updates, cloudinary };
   };
 
   it('pide la contraseña correcta', async () => {
@@ -35,5 +36,13 @@ describe('UsersService.deleteMe', () => {
     await svc.deleteMe('u1', 'Clave123');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(updates[0].data).toMatchObject({ status: UserStatus.DELETED, email: expect.stringMatching(/^eliminado-[0-9a-f-]{36}@liveza\.invalid$/), avatarUrl: null, phone: null });
+  });
+
+  it('borra la selfie con DNI y las fotos de verificación de la tienda', async () => {
+    const { svc, prisma, cloudinary } = await setup();
+    await svc.deleteMe('u1', 'Clave123');
+    const ops = await prisma.$transaction.mock.results[0].value;
+    expect(ops).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ selfieDocId: null, businessPhotoIds: [] }) }));
+    expect(cloudinary.destroy.mock.calls).toEqual([['image', 'kyc/selfie', 'authenticated'], ['image', 'kyc/local', 'authenticated']]);
   });
 });

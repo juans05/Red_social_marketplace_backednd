@@ -36,9 +36,9 @@ export class CopyrightClaimDto {
 }
 
 export class CreateReportDto {
-  // ponytail: videos y mensajes del chat; USER, LIVE, CHAT_MESSAGE y PRODUCT llegan con sus módulos.
-  @ApiProperty({ enum: [ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE] })
-  @IsIn([ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE], { message: 'Por ahora solo se pueden denunciar videos y mensajes' })
+  // ponytail: USER y CHAT_MESSAGE (chat del LIVE) llegan con sus módulos.
+  @ApiProperty({ enum: [ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT] })
+  @IsIn([ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT], { message: 'Eso no se puede denunciar' })
   targetType: ReportTargetType;
 
   @ApiProperty()
@@ -56,8 +56,10 @@ export class CreateReportDto {
   @MaxLength(1000)
   details?: string;
 
-  @ApiPropertyOptional({ type: CopyrightClaimDto, description: 'Obligatorio si reason = COPYRIGHT' })
-  @ValidateIf((o) => o.reason === ReportReason.COPYRIGHT)
+  // En un video es un aviso de retiro del titular. En un LIVE o un producto cualquiera puede avisar
+  // (p. ej. música de fondo); si es el titular, puede adjuntar sus datos.
+  @ApiPropertyOptional({ type: CopyrightClaimDto, description: 'Obligatorio si reason = COPYRIGHT sobre un VIDEO' })
+  @ValidateIf((o) => (o.reason === ReportReason.COPYRIGHT && o.targetType === ReportTargetType.VIDEO) || o.copyrightClaim !== undefined)
   @IsDefined({ message: 'Para denunciar derechos de autor completa los datos del titular' })
   @ValidateNested()
   @Type(() => CopyrightClaimDto)
@@ -73,6 +75,24 @@ export class ApproveDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class ResolveReportDto {
+  @ApiProperty({ description: 'true: cortar el LIVE o retirar el producto y sumar strike; false: descartar las denuncias' })
+  @IsBoolean()
+  remove: boolean;
+
+  @ApiPropertyOptional({ enum: ReportReason })
+  @ValidateIf((o) => o.remove === true)
+  @IsEnum(ReportReason)
+  reason?: ReportReason;
+
+  @ApiPropertyOptional({ description: 'Motivo que verá el autor (obligatorio al retirar)' })
+  @ValidateIf((o) => o.remove === true)
+  @IsString()
+  @MinLength(5)
   @MaxLength(500)
   note?: string;
 }

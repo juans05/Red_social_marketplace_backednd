@@ -162,7 +162,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException({ code: 'COMMERCE_IS_PUBLIC', message: 'Los LIVE de venta son para toda la comunidad. Para amigos usa un LIVE social' });
     }
     return this.prisma.liveSession.create({
-      data: { hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit' },
+      data: {
+        hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit',
+        ...(dto.rulesAccepted && { rulesAcceptedAt: new Date() }),
+      },
       select: { id: true, mode: true, status: true, title: true, visibility: true },
     });
   }

@@ -79,6 +79,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     if (!store) throw new NotFoundException('Primero abre tu tienda');
     const ids = [...new Set([dto.selfiePublicId, ...dto.businessPhotoIds])];
     await Promise.all(ids.map((id) => this.cloudinary.verifyUpload(user.id, 'kyc', id)));
+    const before = await this.prisma.store.findUniqueOrThrow({ where: { id: store.id }, select: { selfieDocId: true, businessPhotoIds: true } });
     await this.prisma.store.update({
       where: { id: store.id },
       data: {
@@ -89,6 +90,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         ...(store.verificationStatus !== VerificationStatus.APPROVED && { verificationStatus: VerificationStatus.PENDING, verificationNote: null }),
       },
     });
+    // Los documentos reemplazados no se guardan: menos copias de un DNI, menos riesgo.
+    for (const old of [before.selfieDocId, ...before.businessPhotoIds]) if (old && !ids.includes(old)) void this.cloudinary.destroy('image', old, 'authenticated');
     return this.myStore(user.id);
   }
 
@@ -204,13 +207,23 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     });
     const sums = await this.prisma.creditLedger.groupBy({ by: ['userId'], where: { userId: { in: stores.map((s) => s.owner.id) } }, _sum: { secondsDelta: true } });
     const balance = new Map(sums.map((r) => [r.userId, r._sum.secondsDelta ?? 0]));
+    // Solo cuántos documentos hay: las imágenes se piden una a una a GET admin/stores/:id/documents/:n.
     return stores.map(({ selfieDocId, businessPhotoIds, ...s }) => ({
       ...s,
       balanceSeconds: balance.get(s.owner.id) ?? 0,
-      // Enlaces firmados a los documentos privados: solo este panel de admin los recibe.
-      selfieUrl: selfieDocId ? this.cloudinary.privateImageUrl(selfieDocId) : null,
-      businessPhotoUrls: businessPhotoIds.map((id) => this.cloudinary.privateImageUrl(id)),
+      documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length },
     }));
+  }
+
+  // n = 0: selfie con DNI; 1..3: fotos del negocio. Se baja de Cloudinary con el enlace firmado y se entrega desde aquí.
+  async storeDocument(actorId: string, storeId: string, n: number, ip: string) {
+    const s = await this.prisma.store.findUnique({ where: { id: storeId }, select: { selfieDocId: true, businessPhotoIds: true } });
+    const publicId = n === 0 ? s?.selfieDocId : s?.businessPhotoIds[n - 1];
+    if (!publicId) throw new NotFoundException('Documento no encontrado');
+    const res = await fetch(this.cloudinary.privateImageUrl(publicId));
+    if (!res.ok) throw new NotFoundException('No se pudo cargar el documento');
+    await this.prisma.auditLog.create({ data: { actorId, action: 'store.document.view', entityType: 'store', entityId: storeId, after: { n }, ipAddress: ip } });
+    return Buffer.from(await res.arrayBuffer());
   }
 
   // ---------- Productos ----------

@@ -247,5 +247,6 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
   imports: [AuthModule, CommerceModule],
   controllers: [LiveController],
   providers: [LiveService, WalletService, LiveGateway],
+  exports: [LiveService],
 })
 export class LiveModule {}

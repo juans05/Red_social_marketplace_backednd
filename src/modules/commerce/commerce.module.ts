@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Ip, Module, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Ip, Module, Param, ParseIntPipe, Patch, Post, Put, Query, StreamableFile } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole, VerificationStatus } from '@prisma/client';
@@ -164,6 +164,15 @@ class AdminStoresController {
   @ApiOperation({ summary: 'Tiendas por estado de verificación, con productos y minutos de LIVE' })
   list(@Query('status') status?: string) {
     return this.commerce.adminStores(Object.values(VerificationStatus).includes(status as VerificationStatus) ? (status as VerificationStatus) : undefined);
+  }
+
+  // La imagen pasa por el servidor: el enlace firmado de Cloudinary nunca sale de aquí, así que no se puede copiar ni reenviar.
+  @Get(':id/documents/:n')
+  @Header('Content-Type', 'image/jpeg')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Documento de verificación (0 = selfie con DNI, 1-3 = fotos del negocio); cada vista queda auditada' })
+  async document(@CurrentUser('id') actorId: string, @Param('id') id: string, @Param('n', ParseIntPipe) n: number, @Ip() ip: string) {
+    return new StreamableFile(await this.commerce.storeDocument(actorId, id, n, ip));
   }
 
   @Put(':id/verification')

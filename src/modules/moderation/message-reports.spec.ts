@@ -25,7 +25,7 @@ function setup(priorStrikes = 0) {
     auditLog: { create: async ({ data }: any) => writes.audit.push(data) },
   };
   db.$transaction = (fn: any) => fn(db);
-  return { writes, svc: new ModerationService(db, {} as any) };
+  return { writes, svc: new ModerationService(db, {} as any, {} as any) };
 }
 const report = (reason: ReportReason = ReportReason.HARASSMENT) => ({ targetType: ReportTargetType.DIRECT_MESSAGE, targetId: 'm1', reason });
 

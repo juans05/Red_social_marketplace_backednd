@@ -70,6 +70,7 @@ export class UsersService {
     if (openOrders) throw new ConflictException(`Tu tienda tiene ${openOrders} pedido(s) por completar. Entrégalos o cancélalos antes de eliminar la cuenta.`);
     if (live) throw new ConflictException('Termina tu LIVE antes de eliminar la cuenta.');
     const now = new Date();
+    const docs = await this.prisma.store.findUnique({ where: { ownerId: id }, select: { selfieDocId: true, businessPhotoIds: true } });
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id },
@@ -82,9 +83,11 @@ export class UsersService {
       }),
       this.prisma.userSession.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: now } }),
       this.prisma.pushToken.deleteMany({ where: { userId: id } }),
-      this.prisma.store.updateMany({ where: { ownerId: id }, data: { status: StoreStatus.CLOSED } }),
+      // La selfie con DNI y las fotos de verificación se borran: ya no hacen falta y son lo más sensible que guardamos.
+      this.prisma.store.updateMany({ where: { ownerId: id }, data: { status: StoreStatus.CLOSED, selfieDocId: null, businessPhotoIds: [] } }),
       this.prisma.community.updateMany({ where: { ownerId: id, deletedAt: null }, data: { deletedAt: now } }),
     ]);
+    for (const doc of [docs?.selfieDocId, ...(docs?.businessPhotoIds ?? [])]) if (doc) void this.cloudinary.destroy('image', doc, 'authenticated');
   }
 
   async setRoles(actorId: string, id: string, dto: SetRolesDto, ip: string) {

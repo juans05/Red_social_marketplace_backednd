@@ -1,12 +1,15 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  ModerationActionType, NotificationType, Prisma, ReportReason, ReportStatus, ReportTargetType, UserStatus, VideoStatus,
+  ModerationActionType, NotificationType, Prisma, ProductStatus, ReportReason, ReportStatus, ReportTargetType, UserStatus, VideoStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
-import { ApproveDto, CreateReportDto, RejectDto } from './dto';
+import { ApproveDto, CreateReportDto, RejectDto, ResolveReportDto } from './dto';
 import { TRIAL_HOURS } from '../videos/feed.service';
+import { LiveService } from '../live/live.service';
+
+export type ListingType = typeof ReportTargetType.LIVE | typeof ReportTargetType.PRODUCT;
 
 export const STRIKES_TO_SUSPEND = 3;
 export const STRIKE_WINDOW_DAYS = 90;
@@ -18,10 +21,11 @@ const OPEN = [ReportStatus.OPEN, ReportStatus.IN_REVIEW];
 
 @Injectable()
 export class ModerationService {
-  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService, private readonly live: LiveService) {}
 
   async report(user: AuthUser, dto: CreateReportDto) {
     if (dto.targetType === ReportTargetType.DIRECT_MESSAGE) return this.reportMessage(user.id, dto);
+    if (dto.targetType === ReportTargetType.LIVE || dto.targetType === ReportTargetType.PRODUCT) return this.reportListing(user, dto);
     // Cuentas verificadas: una denuncia puede ocultar contenido, no se permite desde cuentas desechables.
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para denunciar' });
     const video = await this.prisma.video.findFirst({
@@ -144,6 +148,9 @@ export class ModerationService {
     // Se deja de distribuir el archivo; la huella y la metadata quedan en la BD para bloquear resubidas.
     // ponytail: se borra el original. Si legal exige conservar evidencia (p. ej. MINOR_SAFETY para autoridades),
     // moverlo antes a almacenamiento privado (type=private) en vez de destruirlo.
+    // Por derechos de autor el archivo se conserva (ya no se muestra): si el autor demuestra que tenía permiso,
+    // el short se puede restaurar. ponytail: sin purga automática; borrar los REJECTED por COPYRIGHT de más de 1 año.
+    if (dto.reason === ReportReason.COPYRIGHT) return { id, status: VideoStatus.REJECTED, ownerSuspended: result.suspended };
     if (result.v.mediaProviderId) void this.cloudinary.destroy('video', result.v.mediaProviderId);
     const cover = this.cloudinary.publicIdFromUrl(result.v.thumbnailUrl);
     if (cover && cover !== result.v.mediaProviderId) void this.cloudinary.destroy('image', cover);
@@ -151,7 +158,7 @@ export class ModerationService {
   }
 
   // Strike al autor; al llegar a STRIKES_TO_SUSPEND en la ventana se suspende la cuenta y se cierran sus sesiones.
-  private async strike(tx: Prisma.TransactionClient, actorId: string, userId: string, reason: string, ref: { videoId?: string; messageId?: string }) {
+  private async strike(tx: Prisma.TransactionClient, actorId: string, userId: string, reason: string, ref: { videoId?: string; messageId?: string; liveSessionId?: string }) {
     await tx.moderationAction.create({ data: { actorId, targetUserId: userId, ...ref, action: ModerationActionType.WARN, reason } });
     const strikes = await tx.moderationAction.count({ where: this.strikeWhere(userId) });
     if (strikes < STRIKES_TO_SUSPEND) return false;
@@ -224,11 +231,92 @@ export class ModerationService {
     });
   }
 
+  // Todo WARN es un strike (solo strike() los crea): video, mensaje, LIVE cortado o producto retirado.
   private strikeWhere(userId: string): Prisma.ModerationActionWhereInput {
-    return {
-      targetUserId: userId, action: ModerationActionType.WARN, OR: [{ videoId: { not: null } }, { messageId: { not: null } }],
-      createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) },
-    };
+    return { targetUserId: userId, action: ModerationActionType.WARN, createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) } };
+  }
+
+  // ---------- LIVE y productos ----------
+
+  // No se oculta nada con una denuncia (cortar un LIVE por una sola sería un arma contra la competencia):
+  // lo decide un moderador desde la cola.
+  private async reportListing(user: AuthUser, dto: CreateReportDto) {
+    if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para denunciar' });
+    const live = dto.targetType === ReportTargetType.LIVE;
+    const ownerId = live
+      ? (await this.prisma.liveSession.findUnique({ where: { id: dto.targetId }, select: { hostId: true } }))?.hostId
+      : (await this.prisma.product.findFirst({ where: { id: dto.targetId, status: ProductStatus.ACTIVE }, select: { store: { select: { ownerId: true } } } }))?.store.ownerId;
+    if (!ownerId) throw new NotFoundException(live ? 'LIVE no disponible' : 'Producto no disponible');
+    if (ownerId === user.id) throw new BadRequestException('No puedes denunciar tu propio contenido');
+    try {
+      await this.prisma.report.create({
+        data: {
+          reporterId: user.id, targetType: dto.targetType, targetId: dto.targetId, reason: dto.reason, details: dto.details,
+          ...(dto.copyrightClaim && { copyrightClaim: { ...dto.copyrightClaim, declaredAt: new Date().toISOString() } }),
+        },
+      });
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new BadRequestException('Ya lo denunciaste');
+      throw e;
+    }
+    return { message: 'Gracias. Revisaremos la denuncia' };
+  }
+
+  // LIVE o productos con denuncias abiertas, con quién los publicó y sus strikes.
+  async listingQueue(type: ListingType) {
+    const reports = await this.prisma.report.findMany({
+      where: { targetType: type, status: { in: OPEN } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      select: { id: true, targetId: true, reason: true, details: true, copyrightClaim: true, createdAt: true, reporter: { select: { id: true, username: true } } },
+    });
+    const ids = [...new Set(reports.map((r) => r.targetId))];
+    const owner = { select: { id: true, username: true, displayName: true } };
+    const targets =
+      type === ReportTargetType.LIVE
+        ? (await this.prisma.liveSession.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, status: true, startedAt: true, host: owner } }))
+            .map(({ host, ...l }) => ({ ...l, image: null as string | null, owner: host }))
+        : (await this.prisma.product.findMany({ where: { id: { in: ids } }, select: { id: true, title: true, status: true, images: true, store: { select: { name: true, owner } } } }))
+            .map(({ images, store, ...p }) => ({ ...p, image: images[0] ?? null, storeName: store.name, owner: store.owner }));
+    const strikes = await this.strikesByUser([...new Set(targets.map((t) => t.owner.id))]);
+    return targets.map((t) => ({ ...t, reports: reports.filter((r) => r.targetId === t.id), ownerStrikes: strikes.get(t.owner.id) ?? 0 }));
+  }
+
+  // remove: cortar el LIVE o retirar el producto y sumar strike al dueño (con 1 strike no puede hacer LIVE 90 días).
+  async resolveListing(actorId: string, type: ListingType, id: string, dto: ResolveReportDto, ip: string) {
+    const live = type === ReportTargetType.LIVE;
+    const ownerId = live
+      ? (await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true } }))?.hostId
+      : (await this.prisma.product.findUnique({ where: { id }, select: { store: { select: { ownerId: true } } } }))?.store.ownerId;
+    if (!ownerId) throw new NotFoundException(live ? 'LIVE no encontrado' : 'Producto no encontrado');
+    const suspended = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.report.updateMany({
+        where: { targetType: type, targetId: id, status: { in: OPEN } },
+        data: { status: dto.remove ? ReportStatus.ACTIONED : ReportStatus.DISMISSED, resolvedById: actorId, resolvedAt: new Date() },
+      });
+      if (!count) throw new NotFoundException('No tiene denuncias abiertas');
+      let suspended = false;
+      if (dto.remove) {
+        if (!live) await tx.product.update({ where: { id }, data: { status: ProductStatus.ARCHIVED } });
+        const what = live ? `LIVE ${id}` : `producto ${id}`;
+        suspended = await this.strike(tx, actorId, ownerId, `${dto.reason}: ${dto.note} (${what})`, live ? { liveSessionId: id } : {});
+        await tx.notification.create({
+          data: {
+            userId: ownerId, type: NotificationType.MODERATION,
+            payload: { [live ? 'liveId' : 'productId']: id, decision: 'REJECTED', reason: dto.reason, note: dto.note, strike: true, suspended },
+          },
+        });
+      }
+      await tx.auditLog.create({
+        data: {
+          actorId, action: `${live ? 'live' : 'product'}.${dto.remove ? 'remove' : 'dismiss'}`, entityType: live ? 'live_session' : 'product', entityId: id,
+          after: { removed: dto.remove, reason: dto.reason, suspended }, reason: dto.note, ipAddress: ip,
+        },
+      });
+      return suspended;
+    });
+    if (dto.remove && live) await this.live.end(ownerId, id, `Cortado por moderación: ${dto.note}`);
+    return { id, removed: dto.remove, ownerSuspended: suspended };
   }
 
   private async strikesByUser(userIds: string[]) {
