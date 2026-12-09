@@ -17,7 +17,7 @@ import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto } from
 import { HoldGate } from './gate';
 import { matchOption, parseHoldIntent } from './intent';
 import { HIDDEN_OWNER } from '../videos/feed.service';
-import { STRIKE_WINDOW_DAYS } from '../moderation/moderation.service';
+import { STRIKE_WINDOW_DAYS } from '../moderation/strikes';
 import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
 
 // Para transmitir (como TikTok): cuenta con estos días, o tienda ya verificada, y sin sanciones recientes.

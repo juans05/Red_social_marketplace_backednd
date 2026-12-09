@@ -11,8 +11,8 @@ import { LiveService } from '../live/live.service';
 
 export type ListingType = typeof ReportTargetType.LIVE | typeof ReportTargetType.PRODUCT;
 
-export const STRIKES_TO_SUSPEND = 3;
-export const STRIKE_WINDOW_DAYS = 90;
+import { STRIKES_TO_SUSPEND, STRIKE_WINDOW_DAYS } from './strikes';
+export { STRIKES_TO_SUSPEND, STRIKE_WINDOW_DAYS };
 export const REPORTS_TO_HIDE = 3; // denuncias distintas que ocultan un video hasta revisarlo
 export const COPYRIGHT_CLAIMS_PER_DAY = 5; // freno a denuncias falsas en masa
 // Motivos graves: basta una denuncia para ocultar el video mientras se revisa.
