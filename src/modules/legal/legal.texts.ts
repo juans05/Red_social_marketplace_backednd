@@ -377,12 +377,20 @@ con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábi
 tarjetas robadas o desconocidas por su titular.</li>
 <li>Revisamos cada retiro. Podemos retener o anular puntos que provengan de fraude, contracargos, cuentas falsas o de un
 incumplimiento de las Normas de la comunidad.</li>
-<li>Lo que retiras es un ingreso tuyo. Eres responsable de declararlo y pagar los impuestos que correspondan.</li>
+<li><b>Actividad inválida.</b> No cuentan los regalos que te envías con otras cuentas tuyas o creadas para eso, los que pagas o
+pides a otros que te envíen a cambio de dinero o favores fuera de Tapza, los intercambios de regalos acordados («yo te regalo,
+tú me regalas») ni los hechos con programas automáticos. Sus puntos se anulan y la cuenta puede ser sancionada.</li>
+<li>Si te pagamos de más por error, o después de pagarte descubrimos que los puntos venían de actividad inválida o de un
+contracargo, podemos descontarlo de tus puntos actuales o futuros, y pedirte que lo devuelvas.</li>
+<li>Cuida tu contraseña. Un retiro pedido con tu contraseña a la cuenta que registraste es válido, salvo que nos avises antes de
+que lo paguemos (por eso te avisamos por correo y esperamos 48 horas cuando cambias la cuenta).</li>
+<li>Lo que retiras es un ingreso tuyo. Eres responsable de declararlo y pagar los impuestos que correspondan. Podemos pedirte los
+datos o comprobantes que exija la ley para pagarte y retener lo que la ley nos obligue a retener.</li>
 </ul>
 
 <h2>5. Si tu cuenta se cierra</h2>
-<p>Si eliminas tu cuenta, pierdes las monedas que no hayas usado. Antes de eliminarla puedes retirar todos tus puntos
-disponibles, aunque no lleguen al mínimo de S/ 380. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
+<p>Si eliminas tu cuenta, pierdes las monedas que no hayas usado. Si registraste tu cuenta para cobrar, al eliminarla te
+pagamos todos tus puntos, aunque no lleguen al mínimo de S/ 380; los que estén en espera se pagan cuando terminen sus 14 días. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
 igual puedes retirar los puntos que ganaste. Si es por fraude, podemos anular las monedas y los puntos relacionados.</p>
 
 <h2>6. Cambios</h2>
