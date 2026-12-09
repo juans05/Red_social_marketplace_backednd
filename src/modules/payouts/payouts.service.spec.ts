@@ -1,16 +1,20 @@
 import { UserStatus, WalletEntryType, WithdrawalStatus } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
 import { MIN_WITHDRAW_POINTS, PayoutsService, soles } from './payouts.service';
 
 const DAY = 86_400_000;
-const ACCOUNT = { userId: 'u1', fullName: 'María Pérez', dni: '12345678', bank: 'BCP', accountNumber: '00219100123456789012', selfieDocId: 'kyc/s', createdAt: new Date(), updatedAt: new Date() };
+const OLD = new Date(Date.now() - 3 * DAY);
+const ACCOUNT = { userId: 'u1', fullName: 'María Pérez', dni: '12345678', bank: 'BCP', accountNumber: '00219100123456789012', selfieDocId: 'kyc/s', createdAt: OLD, updatedAt: OLD };
+const HASH = bcrypt.hashSync('Clave123', 4);
 
 /** total: suma de todos los puntos; recent: regalos de los últimos 14 días (los que siguen en espera). */
 function setup({ total = 0, recent = 0, account = ACCOUNT as typeof ACCOUNT | null, open = false, withdrawal = {} as any } = {}) {
-  const writes: Record<string, any[]> = { withdrawals: [], entries: [], updates: [], notifications: [] };
+  const writes: Record<string, any[]> = { withdrawals: [], entries: [], updates: [], notifications: [], mails: [], accounts: [] };
   const now = Date.now();
   const db: any = {
     $queryRaw: async () => [],
-    payoutAccount: { findUnique: async () => account, findFirst: async () => null, delete: async () => ({}) },
+    user: { findUnique: async () => ({ email: 'm@x.pe' }), findUniqueOrThrow: async () => ({ passwordHash: HASH }) },
+    payoutAccount: { findUnique: async () => account, findFirst: async () => null, delete: async () => ({}), upsert: async (a: any) => writes.accounts.push(a) },
     walletEntry: {
       aggregate: async ({ where }: any) =>
         where.type === WalletEntryType.GIFT
@@ -19,6 +23,7 @@ function setup({ total = 0, recent = 0, account = ACCOUNT as typeof ACCOUNT | nu
       create: async ({ data }: any) => writes.entries.push(data),
     },
     withdrawal: {
+      findMany: async () => [],
       findFirst: async () => (open ? { id: 'w0' } : null),
       create: async ({ data }: any) => (writes.withdrawals.push(data), { id: 'w1', ...data }),
       findUnique: async () => ({ id: 'w1', userId: 'u1', points: 8000, amount: { toFixed: () => '400.00' }, final: false, payableFrom: new Date(now - DAY), selfieDocId: 'kyc/s', user: { status: UserStatus.ACTIVE }, ...withdrawal }),
@@ -29,7 +34,8 @@ function setup({ total = 0, recent = 0, account = ACCOUNT as typeof ACCOUNT | nu
   };
   db.$transaction = (fn: any) => fn(db);
   const cloudinary = { destroy: jest.fn(), verifyUpload: jest.fn() };
-  return { writes, cloudinary, svc: new PayoutsService(db, cloudinary as any) };
+  const mail = { send: jest.fn(async (to: string, subject: string) => void writes.mails.push(subject)) };
+  return { writes, cloudinary, svc: new PayoutsService(db, cloudinary as any, mail as any) };
 }
 
 describe('PayoutsService', () => {
@@ -55,6 +61,23 @@ describe('PayoutsService', () => {
     await svc.request('u1');
     expect(writes.withdrawals[0]).toMatchObject({ userId: 'u1', points: 8000, amount: '400.00', final: false, bank: 'BCP', accountNumber: ACCOUNT.accountNumber });
     expect(writes.entries).toEqual([expect.objectContaining({ type: WalletEntryType.WITHDRAWAL, points: -8000 })]);
+    expect(writes.mails).toEqual(['Pediste un retiro en Tapza']); // aviso al correo por si no fue la persona
+  });
+
+  it('no deja retirar en las 48 h siguientes a registrar o cambiar la cuenta', async () => {
+    const { svc, writes } = setup({ total: 9000, account: { ...ACCOUNT, updatedAt: new Date() } });
+    await expect(svc.request('u1')).rejects.toThrow('Por seguridad, podrás retirar 48 horas');
+    expect(writes.withdrawals).toEqual([]);
+  });
+
+  it('cambiar la cuenta exige la contraseña, y otro nombre o DNI exige otra selfie', async () => {
+    const input = { fullName: 'María Pérez', dni: '12345678', bank: 'BBVA', accountNumber: '01100000000000000000' };
+    await expect(setup().svc.saveAccount('u1', { ...input, password: 'robada' })).rejects.toThrow('Contraseña incorrecta');
+    await expect(setup().svc.saveAccount('u1', { ...input, dni: '87654321', password: 'Clave123' })).rejects.toThrow('toma una selfie nueva');
+    const ok = setup();
+    await ok.svc.saveAccount('u1', { ...input, password: 'Clave123' }); // mismo titular, otro banco: sin selfie nueva
+    expect(ok.writes.accounts[0].update).toMatchObject({ bank: 'BBVA', accountNumber: input.accountNumber });
+    expect(ok.writes.mails).toEqual(['Cambiaste tu cuenta para cobrar en Tapza']);
   });
 
   it('un retiro a la vez y solo con cuenta bancaria registrada', async () => {

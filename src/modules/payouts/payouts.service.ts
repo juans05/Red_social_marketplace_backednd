@@ -1,13 +1,17 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { NotificationType, Prisma, UserStatus, WalletEntryType, WithdrawalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
+import { MailService } from '../mail/mail.service';
 import { POINT_SOLES } from '../live/wallet.service';
 
 // Reglas de «Monedas y regalos» §4: retiro en soles desde S/ 380, regalos 14 días en espera.
 export const MIN_WITHDRAW_SOLES = 380;
 export const MIN_WITHDRAW_POINTS = Math.round(MIN_WITHDRAW_SOLES / POINT_SOLES); // 7.600
 export const HOLD_DAYS = 14;
+/** Tras registrar o cambiar la cuenta bancaria: si la sesión fue robada, la persona tiene 48 h para enterarse por correo y frenarlo. */
+export const ACCOUNT_COOLDOWN_HOURS = 48;
 const DAY = 86_400_000;
 
 export const BANKS = [
@@ -18,11 +22,27 @@ export const BANKS = [
 /** Soles de unos puntos, como texto con 2 decimales (5 céntimos por punto: cuenta exacta en enteros). */
 export const soles = (points: number) => ((points * 5) / 100).toFixed(2);
 
-export type PayoutAccountInput = { fullName: string; dni: string; bank: string; accountNumber: string; selfiePublicId?: string };
+export type PayoutAccountInput = { fullName: string; dni: string; bank: string; accountNumber: string; selfiePublicId?: string; password: string };
 
 @Injectable()
 export class PayoutsService {
-  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
+  private readonly log = new Logger(PayoutsService.name);
+  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService, private readonly mail: MailService) {}
+
+  /** Desde cuándo se puede retirar con esta cuenta (48 h después de registrarla o cambiarla). */
+  private readyAt(account: { updatedAt: Date }) {
+    return new Date(account.updatedAt.getTime() + ACCOUNT_COOLDOWN_HOURS * 3_600_000);
+  }
+
+  /** Aviso al correo de la cuenta: si alguien entró con su sesión, se entera aunque no tenga la app abierta. */
+  private async notifyByEmail(userId: string, subject: string, line: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+    if (!user?.email) return;
+    const help = 'Si no fuiste tú, cambia tu contraseña ahora y escríbenos a consulta@wuarikes.com: no pagamos hasta revisarlo.';
+    await this.mail
+      .send(user.email, subject, `<div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:auto;color:#171722"><h2 style="color:#E4007C">Tapza</h2><p>${line}</p><p style="color:#666">${help}</p></div>`, `${line}\n\n${help}`)
+      .catch((e) => this.log.warn(`No se pudo enviar el aviso de cobro: ${e}`));
+  }
 
   /** Puntos totales, en espera (regalos de los últimos 14 días) y disponibles para retirar. */
   async points(userId: string, tx: Prisma.TransactionClient = this.prisma, now = new Date()) {
@@ -43,7 +63,7 @@ export class PayoutsService {
   async me(userId: string) {
     const [p, account, withdrawals] = await Promise.all([
       this.points(userId),
-      this.prisma.payoutAccount.findUnique({ where: { userId }, select: { fullName: true, dni: true, bank: true, accountNumber: true } }),
+      this.prisma.payoutAccount.findUnique({ where: { userId }, select: { fullName: true, dni: true, bank: true, accountNumber: true, updatedAt: true } }),
       this.prisma.withdrawal.findMany({
         where: { userId }, orderBy: { createdAt: 'desc' }, take: 20,
         select: { id: true, points: true, amount: true, status: true, final: true, operationNumber: true, note: true, createdAt: true, reviewedAt: true },
@@ -57,18 +77,29 @@ export class PayoutsService {
       minPoints: MIN_WITHDRAW_POINTS,
       banks: BANKS,
       // Solo los últimos 4 dígitos de la cuenta y del DNI: la pantalla no necesita más.
-      account: account && { fullName: account.fullName, bank: account.bank, accountLast4: account.accountNumber.slice(-4), dniLast4: account.dni.slice(-4) },
+      account: account && { fullName: account.fullName, bank: account.bank, accountLast4: account.accountNumber.slice(-4), dniLast4: account.dni.slice(-4), readyAt: this.readyAt(account) },
       withdrawals,
     };
   }
 
   async saveAccount(userId: string, dto: PayoutAccountInput) {
-    const before = await this.prisma.payoutAccount.findUnique({ where: { userId }, select: { selfieDocId: true } });
+    // Con la contraseña: una sesión robada (teléfono prestado, token filtrado) no basta para desviar los pagos.
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } });
+    if (!(await bcrypt.compare(dto.password, user.passwordHash))) throw new BadRequestException('Contraseña incorrecta');
+    const before = await this.prisma.payoutAccount.findUnique({ where: { userId }, select: { selfieDocId: true, fullName: true, dni: true } });
     if (!before && !dto.selfiePublicId) throw new BadRequestException('Falta tu selfie con el DNI');
+    // Otro titular exige otra selfie: si no, la selfie vieja respaldaría a una persona distinta.
+    const sameHolder = before && before.dni === dto.dni && before.fullName.toLowerCase() === dto.fullName.trim().toLowerCase();
+    if (before && !sameHolder && !dto.selfiePublicId) throw new BadRequestException('Cambiaste el nombre o el DNI: toma una selfie nueva con ese DNI');
     if (dto.selfiePublicId) await this.cloudinary.verifyUpload(userId, 'kyc', dto.selfiePublicId);
     const data = { fullName: dto.fullName.trim(), dni: dto.dni, bank: dto.bank, accountNumber: dto.accountNumber, ...(dto.selfiePublicId && { selfieDocId: dto.selfiePublicId }) };
     await this.prisma.payoutAccount.upsert({ where: { userId }, create: { userId, ...data, selfieDocId: dto.selfiePublicId! }, update: data });
     if (before && dto.selfiePublicId && before.selfieDocId !== dto.selfiePublicId) await this.purgeSelfie(before.selfieDocId);
+    await this.notifyByEmail(
+      userId,
+      before ? 'Cambiaste tu cuenta para cobrar en Tapza' : 'Registraste tu cuenta para cobrar en Tapza',
+      `Tu cuenta para cobrar ahora es ${dto.bank} terminada en ${dto.accountNumber.slice(-4)}. Por seguridad, podrás retirar en ${ACCOUNT_COOLDOWN_HOURS} horas.`,
+    );
     return this.me(userId);
   }
 
@@ -77,6 +108,13 @@ export class PayoutsService {
    * puntos en espera (se paga cuando cumplan sus 14 días). Solo deleteMe lo usa: nadie se salta el mínimo sin irse.
    */
   async request(userId: string, final = false) {
+    const w = await this.reserve(userId, final);
+    if (!final) await this.notifyByEmail(userId, 'Pediste un retiro en Tapza', `Pediste retirar S/ ${soles(w.points)} a tu cuenta ${w.bank} terminada en ${w.accountNumber.slice(-4)}.`);
+    const { bank: _b, accountNumber: _a, ...out } = w;
+    return out;
+  }
+
+  private async reserve(userId: string, final: boolean) {
     const account = await this.prisma.payoutAccount.findUnique({ where: { userId } });
     if (!account) throw new BadRequestException({ code: 'NO_PAYOUT_ACCOUNT', message: 'Primero registra tu cuenta bancaria' });
     const now = new Date();
@@ -87,6 +125,10 @@ export class PayoutsService {
         throw new ConflictException('Ya tienes un retiro en proceso');
       }
       const p = await this.points(userId, tx, now);
+      const ready = this.readyAt(account);
+      if (!final && ready > now) {
+        throw new BadRequestException(`Por seguridad, podrás retirar ${ACCOUNT_COOLDOWN_HOURS} horas después de registrar o cambiar tu cuenta: desde el ${ready.toLocaleString('es-PE', { timeZone: 'America/Lima', dateStyle: 'short', timeStyle: 'short' })}`);
+      }
       const points = final ? p.total : p.available;
       if (points <= 0) throw new BadRequestException('No tienes puntos para retirar');
       if (!final && points < MIN_WITHDRAW_POINTS) {
@@ -95,7 +137,7 @@ export class PayoutsService {
       const copy = { fullName: account.fullName, dni: account.dni, bank: account.bank, accountNumber: account.accountNumber, selfieDocId: account.selfieDocId };
       const w = await tx.withdrawal.create({
         data: { userId, points, amount: soles(points), final, payableFrom: final && p.pending > 0 ? p.allReleasedAt! : now, ...copy },
-        select: { id: true, points: true, amount: true, status: true, final: true, payableFrom: true, createdAt: true },
+        select: { id: true, points: true, amount: true, status: true, final: true, payableFrom: true, createdAt: true, bank: true, accountNumber: true },
       });
       await tx.walletEntry.create({
         data: { userId, type: WalletEntryType.WITHDRAWAL, points: -points, referenceType: 'withdrawal', referenceId: w.id, idempotencyKey: `withdrawal:${w.id}` },
@@ -130,13 +172,20 @@ export class PayoutsService {
     // Para detectar fraude: de cuántas personas vienen los regalos y cuánto pesa la que más regaló.
     const stats = await Promise.all(
       list.map(async (w) => {
-        const bySender = await this.prisma.liveGift.groupBy({ by: ['senderId'], where: { hostId: w.user.id }, _sum: { coins: true } });
+        const [bySender, others] = await Promise.all([
+          this.prisma.liveGift.groupBy({ by: ['senderId'], where: { hostId: w.user.id }, _sum: { coins: true } }),
+          // Mismo CCI o DNI cobrando para otras cuentas: señal de una red de cuentas falsas.
+          this.prisma.withdrawal.findMany({
+            where: { userId: { not: w.user.id }, OR: [{ accountNumber: w.accountNumber }, { dni: w.dni }] },
+            distinct: ['userId'], select: { user: { select: { username: true } } }, take: 10,
+          }),
+        ]);
         const total = bySender.reduce((n, s) => n + (s._sum.coins ?? 0), 0);
         const top = Math.max(0, ...bySender.map((s) => s._sum.coins ?? 0));
-        return { senders: bySender.length, topSenderPercent: total ? Math.round((top / total) * 100) : 0 };
+        return { gifts: { senders: bySender.length, topSenderPercent: total ? Math.round((top / total) * 100) : 0 }, sameBankOrDni: others.map((o) => o.user.username) };
       }),
     );
-    return list.map((w, i) => ({ ...w, gifts: stats[i] }));
+    return list.map((w, i) => ({ ...w, ...stats[i] }));
   }
 
   async selfie(actorId: string, id: string, ip: string) {

@@ -372,7 +372,7 @@ más) se muestran además en pantalla para todos los que ven el LIVE.</li>
 <ul>
 <li>Quien recibe un regalo recibe puntos equivalentes al 50% de las monedas gastadas. 1 punto = S/ 0,05.</li>
 <li>Puedes retirar tus puntos en soles desde S/ 380 (7.600 puntos, unos US$ 100), sin comisión. Debes tener 18 años, verificar tu identidad
-con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábiles después de aprobado el retiro.</li>
+con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábiles después de aprobado el retiro. Por seguridad, registrar o cambiar la cuenta pide tu contraseña, te avisamos por correo y puedes retirar 48 horas después.</li>
 <li>Los puntos se pueden retirar 14 días después de recibirlos. Ese plazo sirve para detectar compras de monedas con
 tarjetas robadas o desconocidas por su titular.</li>
 <li>Revisamos cada retiro. Podemos retener o anular puntos que provengan de fraude, contracargos, cuentas falsas o de un

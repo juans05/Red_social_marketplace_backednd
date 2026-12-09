@@ -6,6 +6,7 @@ import { Equals, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } fro
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { MediaModule } from '../media/media.module';
+import { MailService } from '../mail/mail.service';
 import { BANKS, PayoutsService } from './payouts.service';
 
 class PayoutAccountDto {
@@ -26,6 +27,10 @@ class PayoutAccountDto {
   @ApiProperty({ required: false, description: 'Selfie con DNI subida con purpose kyc (obligatoria la primera vez)' })
   @IsOptional() @IsString() @MaxLength(200)
   selfiePublicId?: string;
+
+  @ApiProperty({ description: 'Contraseña de Tapza: una sesión abierta no basta para cambiar a dónde se paga' })
+  @IsString() @MinLength(1) @MaxLength(128)
+  password: string;
 
   @ApiProperty({ description: 'La cuenta está a mi nombre' })
   @Equals(true, { message: 'La cuenta debe estar a tu nombre' })
@@ -107,7 +112,7 @@ class AdminWithdrawalsController {
 @Module({
   imports: [MediaModule],
   controllers: [PayoutsController, AdminWithdrawalsController],
-  providers: [PayoutsService],
+  providers: [PayoutsService, MailService],
   exports: [PayoutsService],
 })
 export class PayoutsModule {}
