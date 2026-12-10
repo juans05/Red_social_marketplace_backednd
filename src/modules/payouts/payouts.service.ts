@@ -40,7 +40,7 @@ export class PayoutsService {
     if (!user?.email) return;
     const help = 'Si no fuiste tú, cambia tu contraseña ahora y escríbenos a consulta@wuarikes.com: no pagamos hasta revisarlo.';
     await this.mail
-      .send(user.email, subject, `<div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:auto;color:#171722"><h2 style="color:#E4007C">Tapza</h2><p>${line}</p><p style="color:#666">${help}</p></div>`, `${line}\n\n${help}`)
+      .send(user.email, subject, `<div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:auto;color:#171722"><h2 style="color:#D6006A">Ventigo</h2><p>${line}</p><p style="color:#666">${help}</p></div>`, `${line}\n\n${help}`)
       .catch((e) => this.log.warn(`No se pudo enviar el aviso de cobro: ${e}`));
   }
 
@@ -97,7 +97,7 @@ export class PayoutsService {
     if (before && dto.selfiePublicId && before.selfieDocId !== dto.selfiePublicId) await this.purgeSelfie(before.selfieDocId);
     await this.notifyByEmail(
       userId,
-      before ? 'Cambiaste tu cuenta para cobrar en Tapza' : 'Registraste tu cuenta para cobrar en Tapza',
+      before ? 'Cambiaste tu cuenta para cobrar en Ventigo' : 'Registraste tu cuenta para cobrar en Ventigo',
       `Tu cuenta para cobrar ahora es ${dto.bank} terminada en ${dto.accountNumber.slice(-4)}. Por seguridad, podrás retirar en ${ACCOUNT_COOLDOWN_HOURS} horas.`,
     );
     return this.me(userId);
@@ -110,7 +110,7 @@ export class PayoutsService {
   async request(userId: string, final = false) {
     const w = await this.reserve(userId, final);
     // También el final: deleteMe lo crea antes de anonimizar, así que el correo todavía existe.
-    await this.notifyByEmail(userId, final ? 'Retiro final al eliminar tu cuenta de Tapza' : 'Pediste un retiro en Tapza', `Pediste retirar S/ ${soles(w.points)} a tu cuenta ${w.bank} terminada en ${w.accountNumber.slice(-4)}.`);
+    await this.notifyByEmail(userId, final ? 'Retiro final al eliminar tu cuenta de Ventigo' : 'Pediste un retiro en Ventigo', `Pediste retirar S/ ${soles(w.points)} a tu cuenta ${w.bank} terminada en ${w.accountNumber.slice(-4)}.`);
     const { bank: _b, accountNumber: _a, ...out } = w;
     return out;
   }

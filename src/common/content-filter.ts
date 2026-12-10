@@ -35,4 +35,4 @@ export function textFlags(text = ''): string[] {
 /** Comentarios y chat: se rechaza lo sexual y las amenazas. Hablar de autolesión no se bloquea (puede ser un pedido de ayuda). */
 export const blockedComment = (text: string) => textFlags(text).some((f) => f !== 'TEXTO_AUTOLESION');
 
-export const BLOCKED_COMMENT_MESSAGE = 'Tu mensaje tiene palabras que no están permitidas en Tapza';
+export const BLOCKED_COMMENT_MESSAGE = 'Tu mensaje tiene palabras que no están permitidas en Ventigo';

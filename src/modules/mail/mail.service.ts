@@ -12,7 +12,7 @@ export class MailService {
   sendCode(to: string, title: string, intro: string, code: string) {
     const text = `${intro}\n\nTu código: ${code}\n\nVence en 15 minutos. Si no lo pediste, ignora este correo.`;
     const html = `<div style="font-family:Inter,Arial,sans-serif;max-width:480px;margin:auto;color:#171722">
-<h2 style="color:#FF4F5E">LIVEZA</h2><p>${esc(intro)}</p>
+<h2 style="color:#D6006A">Ventigo</h2><p>${esc(intro)}</p>
 <p style="font-size:32px;font-weight:700;letter-spacing:8px;background:#F7F7FA;border-radius:12px;padding:16px;text-align:center">${code}</p>
 <p style="color:#666">Vence en 15 minutos. Si no lo pediste, ignora este correo.</p></div>`;
     return this.send(to, title, html, text);
@@ -29,7 +29,7 @@ export class MailService {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? this.config.get('RESEND_FROM_EMAIL') ?? 'LIVEZA <onboarding@resend.dev>', to: [to], subject, html, text }),
+      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? this.config.get('RESEND_FROM_EMAIL') ?? 'Ventigo <onboarding@resend.dev>', to: [to], subject, html, text }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Resend respondió ${res.status}: ${(await res.text()).slice(0, 300)}`);

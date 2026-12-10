@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, 
 
 // Culqi: cada dueño cobra con su propia cuenta. Aquí, lo que no depende de Nest (cifrado, sesión de pago y API).
 export const CULQI_API = 'https://api.culqi.com/v2';
-export const TAPZA_FEE = 0.05; // comisión de Tapza por pago (se le cobra al dueño aparte)
+export const TAPZA_FEE = 0.05; // comisión de Ventigo por pago (se le cobra al dueño aparte)
 export const CULQI_MIN_CENTS = 300; // Culqi 3DS no autentica montos menores a S/ 3
 
 const key = (secret: string) => createHash('sha256').update(`culqi-keys:${secret}`).digest();

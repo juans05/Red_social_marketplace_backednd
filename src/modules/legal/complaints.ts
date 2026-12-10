@@ -47,7 +47,7 @@ interponer una denuncia ante el INDECOPI. El proveedor debe dar respuesta en un 
 
 const FIELD = (label: string, name: string, extra = '') => `<label>${label}<input name="${name}" ${extra}></label>`;
 
-const formPage = () => shell('Libro de Reclamaciones', `<p class="m"><a href="/legal">Tapza · Legal</a></p>
+const formPage = () => shell('Libro de Reclamaciones', `<p class="m"><a href="/legal">Ventigo · Legal</a></p>
 <h1>Libro de Reclamaciones</h1>
 <p class="m">${EMPRESA.nombre} · RUC ${EMPRESA.ruc} · ${EMPRESA.domicilio}</p>
 <form method="post" action="/legal/reclamaciones">
@@ -62,7 +62,7 @@ ${FIELD('Si eres menor de edad: nombre de tu padre, madre o tutor', 'guardianNam
 <label class="r"><input type="radio" name="itemType" value="PRODUCTO" required> Producto</label>
 <label class="r"><input type="radio" name="itemType" value="SERVICIO"> Servicio</label>
 ${FIELD('Monto reclamado en soles (opcional)', 'amount', 'inputmode="decimal" pattern="\\d{1,9}(\\.\\d{1,2})?"')}
-<label>Descripción (qué compraste o usaste; si fue a una tienda de Tapza, su nombre y el número de pedido)
+<label>Descripción (qué compraste o usaste; si fue a una tienda de Ventigo, su nombre y el número de pedido)
 <textarea name="itemDescription" required minlength="3" maxlength="500" rows="3"></textarea></label>
 <h2>3. Detalle</h2>
 <label class="r"><input type="radio" name="kind" value="RECLAMO" required> <b>Reclamo</b>: no estoy conforme con el producto o servicio</label>
@@ -106,7 +106,7 @@ export class ComplaintsService {
     // Tope de 3 constancias por día al mismo correo: el formulario no sirve para llenar el buzón de otra persona.
     const today = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     await Promise.allSettled([
-      today > 3 ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, pre(receipt), receipt),
+      today > 3 ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Ventigo`, pre(receipt), receipt),
       inbox ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error('RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
     return { n, email: c.email, summary };
@@ -123,7 +123,7 @@ export class ComplaintsService {
     const done = await this.prisma.complaint.update({ where: { id }, data: { response, respondedAt: new Date(), respondedById: adminId } });
     const n = number(c.id, c.createdAt);
     const text = `Respuesta a tu ${c.kind.toLowerCase()} N.º ${n}:\n\n${response}\n\n${EMPRESA.nombre} · ${EMPRESA.correo}`;
-    await this.mail.send(c.email, `Respuesta a tu ${c.kind.toLowerCase()} N.º ${n} · Tapza`, `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif">${esc(text)}</pre>`, text);
+    await this.mail.send(c.email, `Respuesta a tu ${c.kind.toLowerCase()} N.º ${n} · Ventigo`, `<pre style="white-space:pre-wrap;font-family:Arial,sans-serif">${esc(text)}</pre>`, text);
     return done;
   }
 }
@@ -144,7 +144,7 @@ export class ComplaintsPageController {
   @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
   async submit(@Body() dto: ComplaintDto, @Headers('sec-fetch-site') site?: string) {
     // Solo desde nuestro propio formulario: otra web no puede enviar una hoja a nombre del visitante.
-    if (site && site !== 'same-origin') throw new ForbiddenException('Envía la hoja desde el formulario de Tapza');
+    if (site && site !== 'same-origin') throw new ForbiddenException('Envía la hoja desde el formulario de Ventigo');
     const { n, email, summary } = await this.complaints.create(dto);
     return shell('Reclamo registrado', `<h1>Registramos tu hoja N.º ${n}</h1>
 <p>Te enviamos la constancia a <b>${esc(email)}</b>. <b>Guarda o imprime esta página</b>: es la copia de tu hoja.</p>

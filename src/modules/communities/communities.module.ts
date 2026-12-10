@@ -146,7 +146,7 @@ class CulqiController {
   charge(@Param('token') token: string, @Body() dto: CulqiChargeDto) { return this.culqi.charge(token, dto); }
 
   @Get('admin/culqi-commissions') @Auth(UserRole.ADMIN)
-  @ApiOperation({ summary: 'Admin: comisión de Tapza (5%) por comunidad en un rango de fechas (from/to YYYY-MM-DD)' })
+  @ApiOperation({ summary: 'Admin: comisión de Ventigo (5%) por comunidad en un rango de fechas (from/to YYYY-MM-DD)' })
   commissions(@Query('from') from?: string, @Query('to') to?: string) {
     const now = new Date();
     const start = from ? new Date(from) : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));

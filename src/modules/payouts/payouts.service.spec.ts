@@ -61,7 +61,7 @@ describe('PayoutsService', () => {
     await svc.request('u1');
     expect(writes.withdrawals[0]).toMatchObject({ userId: 'u1', points: 8000, amount: '400.00', final: false, bank: 'BCP', accountNumber: ACCOUNT.accountNumber });
     expect(writes.entries).toEqual([expect.objectContaining({ type: WalletEntryType.WITHDRAWAL, points: -8000 })]);
-    expect(writes.mails).toEqual(['Pediste un retiro en Tapza']); // aviso al correo por si no fue la persona
+    expect(writes.mails).toEqual(['Pediste un retiro en Ventigo']); // aviso al correo por si no fue la persona
   });
 
   it('no deja retirar en las 48 h siguientes a registrar o cambiar la cuenta', async () => {
@@ -77,7 +77,7 @@ describe('PayoutsService', () => {
     const ok = setup();
     await ok.svc.saveAccount('u1', { ...input, password: 'Clave123' }); // mismo titular, otro banco: sin selfie nueva
     expect(ok.writes.accounts[0].update).toMatchObject({ bank: 'BBVA', accountNumber: input.accountNumber });
-    expect(ok.writes.mails).toEqual(['Cambiaste tu cuenta para cobrar en Tapza']);
+    expect(ok.writes.mails).toEqual(['Cambiaste tu cuenta para cobrar en Ventigo']);
   });
 
   it('un retiro a la vez y solo con cuenta bancaria registrada', async () => {
@@ -97,7 +97,7 @@ describe('PayoutsService', () => {
     const { svc, writes } = setup({ total: 3000, account: { ...ACCOUNT, updatedAt: new Date() } });
     await svc.closeAccount('u1');
     expect(writes.withdrawals[0].payableFrom.getTime()).toBeGreaterThan(Date.now() + 47 * 3_600_000);
-    expect(writes.mails).toEqual(['Retiro final al eliminar tu cuenta de Tapza']);
+    expect(writes.mails).toEqual(['Retiro final al eliminar tu cuenta de Ventigo']);
   });
 
   it('rechazar devuelve los puntos y avisa con el motivo', async () => {

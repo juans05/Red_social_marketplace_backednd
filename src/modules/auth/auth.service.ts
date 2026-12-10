@@ -43,7 +43,7 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto) {
-    if (!isAdult(dto.birthDate)) throw new BadRequestException('Tapza es solo para mayores de 18 años');
+    if (!isAdult(dto.birthDate)) throw new BadRequestException('Ventigo es solo para mayores de 18 años');
     const { username } = dto;
     if (await this.prisma.user.findUnique({ where: { email: dto.email }, select: { id: true } }))
       throw new ConflictException('Ese correo ya tiene una cuenta. Inicia sesión.');
@@ -70,7 +70,7 @@ export class AuthService {
     if (!user || !ok) throw new UnauthorizedException('Invalid credentials');
     if (blocked(user.status)) {
       throw new UnauthorizedException(user.status === UserStatus.SUSPENDED
-        ? { code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por infringir las normas de LIVEZA' }
+        ? { code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por infringir las normas de Ventigo' }
         : 'Account is banned');
     }
     if (user.mfaEnabledAt) {
@@ -120,7 +120,7 @@ export class AuthService {
 
   private async sendVerification(userId: string, email: string) {
     const code = await this.codes.issue(userId, CodePurpose.EMAIL_VERIFY);
-    if (code) await this.mail.sendCode(email, 'Verifica tu correo en LIVEZA', 'Usa este código para verificar tu correo.', code);
+    if (code) await this.mail.sendCode(email, 'Verifica tu correo en Ventigo', 'Usa este código para verificar tu correo.', code);
     return !!code;
   }
 
@@ -132,7 +132,7 @@ export class AuthService {
     if (user && !blocked(user.status)) {
       this.codes
         .issue(user.id, CodePurpose.PASSWORD_RESET)
-        .then((code) => code ? this.mail.sendCode(email, 'Recupera tu contraseña de LIVEZA', 'Usa este código para crear una nueva contraseña.', code) : undefined)
+        .then((code) => code ? this.mail.sendCode(email, 'Recupera tu contraseña de Ventigo', 'Usa este código para crear una nueva contraseña.', code) : undefined)
         .catch((e) => this.log.error(`No se envió la recuperación a ${user.id}: ${e.message}`));
     }
     return { message: 'Si el correo está registrado, te enviamos un código' };
@@ -160,8 +160,8 @@ export class AuthService {
     const secret = newTotpSecret();
     await this.prisma.user.update({ where: { id: userId }, data: { mfaSecret: seal(secret, this.mfaKey()) } });
     const b32 = base32(secret);
-    const label = encodeURIComponent(`LIVEZA:${user.email}`);
-    return { secret: b32, otpauthUrl: `otpauth://totp/${label}?secret=${b32}&issuer=LIVEZA&digits=6&period=30` };
+    const label = encodeURIComponent(`Ventigo:${user.email}`);
+    return { secret: b32, otpauthUrl: `otpauth://totp/${label}?secret=${b32}&issuer=Ventigo&digits=6&period=30` };
   }
 
   async mfaEnable(userId: string, code: string) {
@@ -170,7 +170,7 @@ export class AuthService {
     if (!user.mfaSecret || !verifyTotp(this.mfaSecretOf(user), code)) throw new BadRequestException('Código MFA incorrecto');
     await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabledAt: new Date() } });
     await this.revokeAllTokens(userId); // las sesiones previas no tenían MFA
-    const text = 'Se activó la verificación en dos pasos en tu cuenta de LIVEZA. Si no fuiste tú, recupera tu contraseña y escríbenos.';
+    const text = 'Se activó la verificación en dos pasos en tu cuenta de Ventigo. Si no fuiste tú, recupera tu contraseña y escríbenos.';
     this.mail.send(user.email, 'Activaste la verificación en dos pasos', `<p>${text}</p>`, text)
       .catch((e) => this.log.error(`No se avisó la activación de MFA a ${userId}: ${e.message}`));
     return this.issueTokens(userId, true);

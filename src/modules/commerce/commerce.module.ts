@@ -22,7 +22,7 @@ class StoresController {
   }
 
   @Put('stores/me') @Auth()
-  @ApiOperation({ summary: 'Abrir o editar mi tienda (la cuenta pasa a vendedora). Yape/Plin son de la tienda: el pago no pasa por LIVEZA' })
+  @ApiOperation({ summary: 'Abrir o editar mi tienda (la cuenta pasa a vendedora). Yape/Plin son de la tienda: el pago no pasa por Ventigo' })
   saveStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto) {
     return this.commerce.saveStore(user, dto);
   }

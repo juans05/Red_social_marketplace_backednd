@@ -49,5 +49,5 @@ export function pushText(type: string, p: P): { title: string; body: string } {
             : { title: 'Tu tienda', body: `No fue aprobada para vender en vivo${reason(p)}` };
       }
   }
-  return { title: 'Tapza', body: 'Tienes una notificación nueva' };
+  return { title: 'Ventigo', body: 'Tienes una notificación nueva' };
 }

@@ -33,8 +33,8 @@ async function bootstrap() {
   );
 
   const config = new DocumentBuilder()
-    .setTitle('LIVEZA API')
-    .setDescription('API para plataforma LIVEZA - Social Video, Live Streaming y Live Commerce')
+    .setTitle('Ventigo API')
+    .setDescription('API para plataforma Ventigo - Social Video, Live Streaming y Live Commerce')
     .setVersion('1.0')
     .addBearerAuth()
     .addTag('auth', 'Autenticación y registro')
@@ -54,7 +54,7 @@ async function bootstrap() {
 
   const port = process.env.PORT || 3001;
   await app.listen(port);
-  Logger.log(`LIVEZA API escuchando en :${port}${swagger ? ' · Swagger en /docs' : ''}`, 'Bootstrap');
+  Logger.log(`Ventigo API escuchando en :${port}${swagger ? ' · Swagger en /docs' : ''}`, 'Bootstrap');
 }
 
 bootstrap();

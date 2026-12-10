@@ -423,7 +423,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- Pedidos ----------
 
-  // Convierte los separados de una tienda en un pedido. El pago se hace fuera de LIVEZA (Yape/Plin de la tienda)
+  // Convierte los separados de una tienda en un pedido. El pago se hace fuera de Ventigo (Yape/Plin de la tienda)
   // y la tienda lo confirma al ver el comprobante. La misma clave de idempotencia devuelve el mismo pedido.
   async checkout(userId: string, dto: CheckoutDto) {
     const existing = await this.prisma.order.findUnique({ where: { buyerId_idempotencyKey: { buyerId: userId, idempotencyKey: dto.idempotencyKey } }, select: ORDER_SELECT });

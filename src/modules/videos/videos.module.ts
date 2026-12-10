@@ -147,11 +147,11 @@ class VideoPageController {
     const body = v
       ? `${v.thumbnailUrl ? `<img src="${esc(v.thumbnailUrl)}" alt="" width="270" height="480">` : ''}
 <p class="u">${user}</p>${v.caption ? `<p>${esc(v.caption)}</p>` : ''}
-<a class="b" href="tapza://open/v/${encodeURIComponent(v.id)}">Ver en Tapza</a>`
+<a class="b" href="tapza://open/v/${encodeURIComponent(v.id)}">Ver en Ventigo</a>`
       : '<h1>Short no disponible</h1><p>Puede ser privado o haber sido eliminado.</p>';
     res.status(v ? 200 : 404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>${v ? `Short de ${user}` : 'Short no disponible'} en Tapza</title>
-<meta property="og:title" content="${v ? `Short de ${user} en Tapza` : 'Tapza'}"><meta property="og:description" content="${esc(v?.caption || 'Mira este short en Tapza')}">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${v ? `Short de ${user}` : 'Short no disponible'} en Ventigo</title>
+<meta property="og:title" content="${v ? `Short de ${user} en Ventigo` : 'Ventigo'}"><meta property="og:description" content="${esc(v?.caption || 'Mira este short en Ventigo')}">
 ${v?.thumbnailUrl ? `<meta property="og:image" content="${esc(v.thumbnailUrl)}">` : ''}
 <style>body{margin:0;font-family:system-ui,sans-serif;color:#17121C;text-align:center;padding:32px 24px}img{border-radius:16px;object-fit:cover;max-width:100%;height:auto}
 .u{font-weight:700;margin:16px 0 4px}.b{display:inline-block;margin-top:20px;background:#D6006A;color:#fff;

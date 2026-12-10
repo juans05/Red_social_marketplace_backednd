@@ -28,7 +28,7 @@ class PayoutAccountDto {
   @IsOptional() @IsString() @MaxLength(200)
   selfiePublicId?: string;
 
-  @ApiProperty({ description: 'Contraseña de Tapza: una sesión abierta no basta para cambiar a dónde se paga' })
+  @ApiProperty({ description: 'Contraseña de Ventigo: una sesión abierta no basta para cambiar a dónde se paga' })
   @IsString() @MinLength(1) @MaxLength(128)
   password: string;
 

@@ -180,7 +180,7 @@ window.addEventListener('message', (e) => {
     }
   }
 
-  /** Admin: lo que cada dueño le debe a Tapza por pagos con Culqi en un rango de fechas. */
+  /** Admin: lo que cada dueño le debe a Ventigo por pagos con Culqi en un rango de fechas. */
   async commissions(from: Date, to: Date) {
     const rows = await this.prisma.communityPayment.groupBy({
       by: ['communityId'],

@@ -50,7 +50,7 @@ export function mutedUrl(playbackUrl: string) {
 
 type Frame = { b64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; score: number };
 
-const POLICY = `Eres moderador de Tapza, una red social y tienda en vivo para mayores de 18 años en Perú.
+const POLICY = `Eres moderador de Ventigo, una red social y tienda en vivo para mayores de 18 años en Perú.
 Revisa las fotos de un video corto y decide si se puede publicar.
 Se permite: moda, ropa de baño o lencería mostrada como producto o en contexto normal, besos, maquillaje, deporte, escenas de ficción sin sangre explícita.
 NO se permite: desnudez explícita (genitales, pezones femeninos, glúteos totalmente expuestos), actos sexuales reales o simulados, violencia sexual, cualquier contenido sexual con alguien que parezca menor de edad, violencia real o sangre/heridas explícitas, autolesiones.

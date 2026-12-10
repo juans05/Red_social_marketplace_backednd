@@ -35,7 +35,7 @@ export class RegisterDto {
   @Matches(USERNAME, { message: 'Usuario: entre 3 y 30 letras, números, punto o guion bajo' })
   username: string;
 
-  // Tapza es solo para mayores de 18: el servicio rechaza a los menores.
+  // Ventigo es solo para mayores de 18: el servicio rechaza a los menores.
   @ApiProperty({ example: '2000-01-31' })
   @IsDateString({ strict: true }, { message: 'Fecha de nacimiento inválida' })
   @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Fecha de nacimiento inválida' })

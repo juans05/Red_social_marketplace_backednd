@@ -1,4 +1,4 @@
-// Textos legales de Tapza. BORRADOR redactado a partir de cómo funciona la app hoy:
+// Textos legales de Ventigo. BORRADOR redactado a partir de cómo funciona la app hoy:
 // un abogado peruano debe revisarlo antes del lanzamiento (Documento §12.4).
 // Al cambiar un texto: actualiza ACTUALIZADO y, si cambia algo de fondo, avisa a los usuarios.
 
@@ -15,29 +15,29 @@ export const EMPRESA = {
 export const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const ACTUALIZADO = '8 de diciembre de 2026';
 
-const quien = `Tapza es operada por ${EMPRESA.nombre}, con RUC ${EMPRESA.ruc} y domicilio en ${EMPRESA.domicilio}, Perú
-(«Tapza», «nosotros»). Puedes escribirnos a ${EMPRESA.correo}.`;
+const quien = `Ventigo es operada por ${EMPRESA.nombre}, con RUC ${EMPRESA.ruc} y domicilio en ${EMPRESA.domicilio}, Perú
+(«Ventigo», «nosotros»). Puedes escribirnos a ${EMPRESA.correo}.`;
 
 export type LegalPage = { title: string; summary: string; html: string };
 
 export const PAGES: Record<string, LegalPage> = {
   terminos: {
     title: 'Términos y Condiciones',
-    summary: 'Las reglas para usar Tapza: cuenta, contenido, LIVE, tiendas, comunidades y sanciones.',
+    summary: 'Las reglas para usar Ventigo: cuenta, contenido, LIVE, tiendas, comunidades y sanciones.',
     html: `
 <p>${quien}</p>
-<p>Estos Términos regulan el uso de la aplicación y los servicios de Tapza. Al crear una cuenta o usar Tapza aceptas estos
+<p>Estos Términos regulan el uso de la aplicación y los servicios de Ventigo. Al crear una cuenta o usar Ventigo aceptas estos
 Términos, la <a href="/legal/privacidad">Política de privacidad</a>, las <a href="/legal/normas">Normas de la comunidad</a> y, si usas
 monedas, las <a href="/legal/monedas">Reglas de monedas y regalos</a>.</p>
 
-<h2>1. Qué es Tapza</h2>
-<p>Tapza es una red social para ver y publicar videos cortos («shorts»), transmitir y ver transmisiones en vivo («LIVE»),
+<h2>1. Qué es Ventigo</h2>
+<p>Ventigo es una red social para ver y publicar videos cortos («shorts»), transmitir y ver transmisiones en vivo («LIVE»),
 participar en comunidades y comprar a tiendas de otros usuarios. Puedes mirar contenido público sin cuenta; para publicar,
 comentar, seguir, comprar o vender necesitas una cuenta.</p>
 
 <h2>2. Edad mínima</h2>
 <ul>
-<li>Tapza es <b>solo para mayores de 18 años</b>. Para crear una cuenta debes tener 18 años cumplidos e indicar tu fecha
+<li>Ventigo es <b>solo para mayores de 18 años</b>. Para crear una cuenta debes tener 18 años cumplidos e indicar tu fecha
 de nacimiento real; al mirar sin cuenta confirmas que eres mayor de edad.</li>
 <li>Para retirar ganancias o cobrar como tienda podemos pedirte tu DNI para confirmar tu edad e identidad.</li>
 </ul>
@@ -54,10 +54,10 @@ de nacimiento real; al mirar sin cuenta confirmas que eres mayor de edad.</li>
 <ul>
 <li>Lo que publicas (videos, LIVE, comentarios, mensajes, publicaciones y cursos de comunidades) sigue siendo tuyo.</li>
 <li>Nos das una licencia gratuita, no exclusiva y mundial para alojarlo, mostrarlo, adaptarlo al formato de la app y
-difundirlo dentro de Tapza y en enlaces que compartas. La licencia termina cuando borras el contenido o tu cuenta, salvo
+difundirlo dentro de Ventigo y en enlaces que compartas. La licencia termina cuando borras el contenido o tu cuenta, salvo
 copias que debamos conservar por ley o por una denuncia en curso.</li>
 <li>Solo publica lo que tienes derecho a publicar: música, videos e imágenes de terceros requieren permiso.</li>
-<li><b>Música:</b> Tapza no tiene licencias de música. En tus shorts y LIVE usa solo música tuya, música con permiso
+<li><b>Música:</b> Ventigo no tiene licencias de música. En tus shorts y LIVE usa solo música tuya, música con permiso
 escrito de sus titulares o música libre de derechos que permita uso comercial. Esto incluye la música que suena de fondo.
 Si no, podemos silenciar o retirar el contenido o cortar el LIVE, y se suma una falta (ver la sección 11).</li>
 <li>Nuestra revisión automática mira cada short en segundos antes de mostrarlo. Algunos (por ejemplo, de cuentas nuevas,
@@ -67,20 +67,20 @@ con enlaces externos o que la revisión marca como dudosos) quedan en revisión 
 <h2>5. LIVE</h2>
 <ul>
 <li>Puedes elegir quién ve tu LIVE: toda la comunidad, solo tus amigos (personas que se siguen mutuamente) o tu lista de
-súper amigos. Está prohibido grabar o difundir fuera de Tapza un LIVE que no era público sin permiso de quien transmite.</li>
-<li>El <b>LIVE de venta</b> solo está disponible para tiendas verificadas por Tapza y consume minutos asignados a la tienda.</li>
+súper amigos. Está prohibido grabar o difundir fuera de Ventigo un LIVE que no era público sin permiso de quien transmite.</li>
+<li>El <b>LIVE de venta</b> solo está disponible para tiendas verificadas por Ventigo y consume minutos asignados a la tienda.</li>
 <li>Podemos cortar un LIVE que infrinja estas reglas.</li>
 </ul>
 
 <h2>6. Tiendas y compras</h2>
 <ul>
-<li>Cuando compras a una tienda, el contrato de compraventa es <b>entre tú y la tienda</b>. Tapza es una plataforma de
+<li>Cuando compras a una tienda, el contrato de compraventa es <b>entre tú y la tienda</b>. Ventigo es una plataforma de
 intermediación que da a las tiendas herramientas tecnológicas para vender (catálogo, LIVE, separar y pedidos): no vende,
 no es dueña de los productos, no fija sus precios, no recibe el pago del pedido (lo pagas directo a la tienda) y no cobra
 comisión por las ventas.</li>
 <li>La tienda es responsable del producto, su descripción, precio, stock, entrega, garantía legal, cambios y devoluciones
 y la emisión de comprobantes de pago, según el Código de Protección y Defensa del Consumidor (Ley N.º 29571).</li>
-<li>Tapza responde por su propio servicio de intermediación: que la app funcione, que la información que mostramos sea
+<li>Ventigo responde por su propio servicio de intermediación: que la app funcione, que la información que mostramos sea
 correcta y que atendamos tu reclamo. Si tienes un problema con una compra, puedes registrarlo en nuestro
 <a href="/legal/reclamaciones">Libro de Reclamaciones</a>: lo atendemos y, si corresponde a la tienda, se lo trasladamos.</li>
 <li><b>Separar:</b> al separar un producto se reserva por 30 minutos. Si no completas el pedido en ese tiempo, la reserva se
@@ -93,7 +93,7 @@ confirmar el pedido.</li>
 <li><b>Cupones de trivia del LIVE:</b> son ofrecidos y asumidos por la tienda, no se suman a un precio de oferta, son
 personales y vencen 30 minutos después de terminado el LIVE. Se ganan por responder bien, no por azar.</li>
 <li>Puedes dejar una reseña (1 a 5) de un producto que te fue entregado. Las reseñas deben ser honestas y sobre tu experiencia.</li>
-<li>Para abrir una tienda debes tener 18 años y dar datos reales. Tapza puede verificar tu tienda, pedirte información y
+<li>Para abrir una tienda debes tener 18 años y dar datos reales. Ventigo puede verificar tu tienda, pedirte información y
 suspenderla si vende productos prohibidos o incumple con sus compradores.</li>
 <li>Si vendes, recibes datos de tus compradores (nombre, teléfono, dirección de entrega). Solo puedes usarlos para
 entregar ese pedido y atender su reclamo, nunca para publicidad ni para compartirlos, conforme a la Ley N.º 29733.</li>
@@ -107,7 +107,7 @@ comprador con información falsa.</li>
 <li>Las comunidades pueden ser gratuitas o de pago mensual. Cada pago da 30 días de acceso; si renuevas antes, los días se
 suman. Quienes ya eran miembros antes de que la comunidad empezara a cobrar no pagan.</li>
 <li>El pago se hace directo al dueño por Yape o Plin (con comprobante que él aprueba) o con tarjeta mediante Culqi en la cuenta
-del propio dueño. En los pagos con Culqi, Tapza cobra una comisión del 5% al dueño.</li>
+del propio dueño. En los pagos con Culqi, Ventigo cobra una comisión del 5% al dueño.</li>
 <li>Los reembolsos los decide y realiza el dueño de la comunidad, salvo que la ley disponga otra cosa.</li>
 </ul>
 
@@ -115,7 +115,7 @@ del propio dueño. En los pagos con Culqi, Tapza cobra una comisión del 5% al d
 <p>Las monedas, los regalos y el retiro de ganancias se rigen por las <a href="/legal/monedas">Reglas de monedas y regalos</a>.</p>
 
 <h2>9. Lo que no está permitido</h2>
-<p>Además de lo que dicen las <a href="/legal/normas">Normas de la comunidad</a>, no puedes: usar Tapza para actividades ilegales o
+<p>Además de lo que dicen las <a href="/legal/normas">Normas de la comunidad</a>, no puedes: usar Ventigo para actividades ilegales o
 fraudes; crear cuentas falsas o automatizadas; intentar acceder a cuentas o sistemas ajenos; copiar o extraer datos de
 forma masiva; ni interferir con el funcionamiento de la app.</p>
 
@@ -128,7 +128,7 @@ Una cuenta que acumule 3 faltas graves en 90 días se suspende.</li>
 </ul>
 
 <h2>11. Derechos de autor y marcas</h2>
-<p><b>Si eres titular de derechos.</b> Si alguien publicó en Tapza tu obra (canción, video, imagen, texto) o vende productos
+<p><b>Si eres titular de derechos.</b> Si alguien publicó en Ventigo tu obra (canción, video, imagen, texto) o vende productos
 falsificados de tu marca, denúncialo desde la app (botón Denunciar del short, del LIVE o del producto) o escríbenos a
 ${EMPRESA.correo} con: tu nombre o el de quien representas, un correo de contacto, la obra o marca afectada, el enlace o
 nombre del contenido y una declaración de que eres titular o estás autorizado y de que la información es exacta.
@@ -147,20 +147,20 @@ competencia, es una falta y puede generar responsabilidad legal.</p>
 
 <h2>12. Disponibilidad y responsabilidad</h2>
 <ul>
-<li>Trabajamos para que Tapza funcione bien, pero puede tener interrupciones, errores o cambios. Podemos modificar o retirar
+<li>Trabajamos para que Ventigo funcione bien, pero puede tener interrupciones, errores o cambios. Podemos modificar o retirar
 funciones.</li>
-<li>Tapza no responde por la idoneidad de los productos que venden las tiendas, por lo que dicen o hacen otros usuarios ni
+<li>Ventigo no responde por la idoneidad de los productos que venden las tiendas, por lo que dicen o hacen otros usuarios ni
 por servicios de terceros (Yape, Plin, bancos), sin perjuicio de su responsabilidad como plataforma y de los derechos
 que la ley te reconoce como consumidor.</li>
 </ul>
 
 <h2>13. Cambios a estos Términos</h2>
 <p>Si hacemos cambios importantes te avisaremos en la app al menos 30 días antes de que entren en vigencia, salvo que un
-cambio lo exija la ley antes. Si sigues usando Tapza después, se entiende que aceptas los nuevos Términos; si no estás de
+cambio lo exija la ley antes. Si sigues usando Ventigo después, se entiende que aceptas los nuevos Términos; si no estás de
 acuerdo, puedes eliminar tu cuenta.</p>
 
 <h2>14. Reclamos</h2>
-<p>Tapza cuenta con un <a href="/legal/reclamaciones">Libro de Reclamaciones</a> virtual. Respondemos en un plazo máximo de
+<p>Ventigo cuenta con un <a href="/legal/reclamaciones">Libro de Reclamaciones</a> virtual. Respondemos en un plazo máximo de
 15 días hábiles. Presentar un reclamo no te impide acudir al INDECOPI.</p>
 
 <h2>15. Ley aplicable</h2>
@@ -186,18 +186,18 @@ fecha de nacimiento (para confirmar que eres mayor de edad), fecha de aceptació
 <li><b>Contenido:</b> shorts, LIVE, comentarios, mensajes de chat, publicaciones y cursos de comunidades, reseñas y denuncias.</li>
 <li><b>Compras y ventas:</b> productos separados, pedidos, dirección y teléfono de entrega, capturas de pago de Yape o Plin,
 datos de tu tienda y números de cobro.</li>
-<li><b>Pagos con tarjeta:</b> los datos de la tarjeta los recibe Culqi directamente; Tapza no los ve ni los guarda. Guardamos
+<li><b>Pagos con tarjeta:</b> los datos de la tarjeta los recibe Culqi directamente; Ventigo no los ve ni los guarda. Guardamos
 el resultado del cobro.</li>
 <li><b>Monedas y retiros:</b> movimientos de monedas y puntos; para retirar, tu DNI y la cuenta donde recibirás el dinero.</li>
 <li><b>Verificación de tienda:</b> para vender en LIVE, una selfie sosteniendo tu DNI, de 1 a 3 fotos de tu negocio y tu RUC
-si lo tienes. Se guardan de forma privada: solo los ve el equipo de Tapza que verifica tiendas, cada vista queda
+si lo tienes. Se guardan de forma privada: solo los ve el equipo de Ventigo que verifica tiendas, cada vista queda
 registrada y nunca se muestran a otros usuarios.</li>
 <li><b>Datos técnicos:</b> dirección IP, tipo de dispositivo y app, token para enviarte notificaciones y registros de seguridad.</li>
 </ul>
 <p><b>Obligatorios y opcionales:</b> para crear la cuenta son obligatorios el correo, el nombre de usuario, el nombre, la
 contraseña y la fecha de nacimiento; sin ellos no podemos darte una cuenta. Para comprar son obligatorios los datos de
 entrega del pedido; para retirar ganancias, el DNI y la cuenta bancaria. El teléfono, la foto, la biografía y el enlace son
-opcionales: si no los das puedes usar Tapza igual.</p>
+opcionales: si no los das puedes usar Ventigo igual.</p>
 <p>No usamos tu ubicación GPS ni tus contactos. La cámara y el micrófono solo se usan cuando transmites un LIVE; los videos
 los eliges tú de tu galería.</p>
 
@@ -268,7 +268,7 @@ justificamos.</p>
 Ministerio de Justicia y Derechos Humanos.</p>
 
 <h2>7. Menores de edad</h2>
-<p>Tapza es solo para mayores de 18 años y no recopila a sabiendas datos de menores de edad. Si eres madre, padre o tutor
+<p>Ventigo es solo para mayores de 18 años y no recopila a sabiendas datos de menores de edad. Si eres madre, padre o tutor
 y crees que un menor creó una cuenta, escríbenos y la eliminaremos junto con sus datos.</p>
 
 <h2>8. Seguridad</h2>
@@ -284,9 +284,9 @@ Protección de Datos Personales.</p>
 
   normas: {
     title: 'Normas de la comunidad',
-    summary: 'Qué se puede y qué no se puede publicar o vender en Tapza.',
+    summary: 'Qué se puede y qué no se puede publicar o vender en Ventigo.',
     html: `
-<p>Tapza es para compartir, aprender, vender y pasarla bien. Estas normas aplican a shorts, LIVE, comentarios, chat,
+<p>Ventigo es para compartir, aprender, vender y pasarla bien. Estas normas aplican a shorts, LIVE, comentarios, chat,
 comunidades, tiendas y perfiles.</p>
 
 <h2>No está permitido</h2>
@@ -342,9 +342,9 @@ Si ves algo que no cumple estas normas, denúncialo desde la app.</p>
 
 <h2>1. Qué son las monedas</h2>
 <ul>
-<li>Las monedas son una licencia de uso dentro de Tapza para enviar regalos en los LIVE. <b>No son dinero</b>, no generan
+<li>Las monedas son una licencia de uso dentro de Ventigo para enviar regalos en los LIVE. <b>No son dinero</b>, no generan
 intereses y no se pueden cambiar por dinero, transferir a otra cuenta ni vender.</li>
-<li>Las monedas se compran <b>solo en la web de Tapza</b>, en paquetes. Para comprar debes tener 18 años.</li>
+<li>Las monedas se compran <b>solo en la web de Ventigo</b>, en paquetes. Para comprar debes tener 18 años.</li>
 <li>Precio: 10 monedas = S/ 1, IGV incluido. Paquetes: 70 monedas por S/ 7; 350 por S/ 33; 1.400 por S/ 125; 7.000 por
 S/ 600. Recibirás el comprobante de pago electrónico correspondiente.</li>
 <li>Las monedas no vencen mientras tu cuenta esté activa.</li>
@@ -378,7 +378,7 @@ tarjetas robadas o desconocidas por su titular.</li>
 <li>Revisamos cada retiro. Podemos retener o anular puntos que provengan de fraude, contracargos, cuentas falsas o de un
 incumplimiento de las Normas de la comunidad.</li>
 <li><b>Actividad inválida.</b> No cuentan los regalos que te envías con otras cuentas tuyas o creadas para eso, los que pagas o
-pides a otros que te envíen a cambio de dinero o favores fuera de Tapza, los intercambios de regalos acordados («yo te regalo,
+pides a otros que te envíen a cambio de dinero o favores fuera de Ventigo, los intercambios de regalos acordados («yo te regalo,
 tú me regalas») ni los hechos con programas automáticos. Sus puntos se anulan y la cuenta puede ser sancionada.</li>
 <li>Si te pagamos de más por error, o después de pagarte descubrimos que los puntos venían de actividad inválida o de un
 contracargo, podemos descontarlo de tus puntos actuales o futuros, y pedirte que lo devuelvas.</li>
@@ -401,12 +401,12 @@ ofrecer regalos, podrás usar tus monedas hasta esa fecha y retirar todos tus pu
   },
 
   'eliminar-cuenta': {
-    title: 'Eliminar tu cuenta de Tapza',
+    title: 'Eliminar tu cuenta de Ventigo',
     summary: 'Cómo eliminar tu cuenta y qué pasa con tus datos.',
     html: `
 <h2>Desde la app</h2>
 <ol>
-<li>Abre Tapza e ingresa a tu cuenta.</li>
+<li>Abre Ventigo e ingresa a tu cuenta.</li>
 <li>Ve a <b>Perfil → Configuración y actividad → Eliminar cuenta</b>.</li>
 <li>Confirma con tu contraseña.</li>
 </ol>
@@ -443,15 +443,15 @@ button{margin-top:16px;background:#D6006A;color:#fff;border:0;border-radius:999p
 .l a{display:block;padding:14px 0;border-bottom:1px solid #EADFE3;text-decoration:none}.l span{display:block;color:#6A6170;font-size:14px}`;
 
 export const shell = (title: string, body: string) => `<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Tapza</title><style>${CSS}</style></head>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Ventigo</title><style>${CSS}</style></head>
 <body><main>${BORRADOR ? '<p class="d">Borrador en revisión legal. Puede cambiar antes del lanzamiento.</p>' : ''}${body}
 <footer><a href="/legal/reclamaciones">Libro de Reclamaciones</a> · <a href="/legal/privacidad">Privacidad</a> · <a href="/legal/terminos">Términos</a></footer></main></body></html>`;
 
 export const renderPage = (p: LegalPage) =>
-  shell(p.title, `<p class="m"><a href="/legal">Tapza · Legal</a></p><h1>${p.title}</h1>
+  shell(p.title, `<p class="m"><a href="/legal">Ventigo · Legal</a></p><h1>${p.title}</h1>
 <p class="m">Última actualización: ${ACTUALIZADO}</p>${p.html}`);
 
 export const renderIndex = () =>
-  shell('Legal', `<h1>Tapza · Legal</h1><div class="l">${Object.entries(PAGES)
+  shell('Legal', `<h1>Ventigo · Legal</h1><div class="l">${Object.entries(PAGES)
     .map(([slug, p]) => `<a href="/legal/${slug}">${p.title}<span>${p.summary}</span></a>`).join('')}
 <a href="/legal/reclamaciones">Libro de Reclamaciones<span>Registra un reclamo o una queja.</span></a></div>`);

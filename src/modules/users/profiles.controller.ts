@@ -148,11 +148,11 @@ export class ProfilePageController {
     const body = p
       ? `${p.avatarUrl ? `<img src="${esc(p.avatarUrl)}" alt="" width="96" height="96">` : ''}
 <h1>${name}</h1><p class="u">@${esc(p.username)}</p>${p.bio ? `<p>${esc(p.bio)}</p>` : ''}
-<a class="b" href="tapza://open/u/${encodeURIComponent(p.username)}">Abrir en Tapza</a>`
+<a class="b" href="tapza://open/u/${encodeURIComponent(p.username)}">Abrir en Ventigo</a>`
       : '<h1>Perfil no disponible</h1>';
     res.status(p ? 200 : 404).send(`<!doctype html><html lang="es"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>${name} en Tapza</title>
-<meta property="og:title" content="${name} (@${esc(p?.username)}) en Tapza"><meta property="og:description" content="${esc(p?.bio ?? 'Sígueme en Tapza')}">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>${name} en Ventigo</title>
+<meta property="og:title" content="${name} (@${esc(p?.username)}) en Ventigo"><meta property="og:description" content="${esc(p?.bio ?? 'Sígueme en Ventigo')}">
 ${p?.avatarUrl ? `<meta property="og:image" content="${esc(p.avatarUrl)}">` : ''}
 <style>body{margin:0;font-family:system-ui,sans-serif;color:#17121C;text-align:center;padding:48px 24px}img{border-radius:50%;object-fit:cover}
 h1{margin:16px 0 4px;font-size:24px}.u{color:#6A6170;margin:0 0 12px}.b{display:inline-block;margin-top:20px;background:#D6006A;color:#fff;
