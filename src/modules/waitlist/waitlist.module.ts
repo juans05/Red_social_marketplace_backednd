@@ -56,20 +56,20 @@ export class WaitlistService {
     return `${(this.config.get<string>('PUBLIC_URL') ?? `http://localhost:${process.env.PORT || 3001}`).replace(/\/$/, '')}${path}`;
   }
 
-  /** Siempre responde igual: la web no revela si un correo ya estaba inscrito. */
+  /**
+   * Siempre responde igual: la web no revela si un correo ya estaba inscrito. Cualquiera puede escribir un correo ajeno,
+   * así que nada cambia hasta que el dueño confirma: un inscrito no cambia de perfil y una baja sigue siendo baja.
+   */
   async join(dto: JoinDto) {
     const email = dto.email.trim().toLowerCase();
     const e = await this.prisma.waitlistEntry.findUnique({ where: { email } });
-    if (e?.confirmedAt && !e.unsubscribedAt) {
-      if (e.role !== dto.role) await this.prisma.waitlistEntry.update({ where: { id: e.id }, data: { role: dto.role } });
-      return { ok: true };
-    }
+    if (e?.confirmedAt && !e.unsubscribedAt) return { ok: true };
     // Un correo de confirmación por hora: el formulario no sirve para llenar el buzón de otra persona.
-    if (e && !e.unsubscribedAt && Date.now() - e.confirmMailAt.getTime() < HOUR) return { ok: true };
-    const now = new Date();
+    if (e && Date.now() - e.confirmMailAt.getTime() < HOUR) return { ok: true };
+    const token = randomBytes(24).toString('hex'); // enlace nuevo: los de correos anteriores dejan de servir
     const row = e
-      ? await this.prisma.waitlistEntry.update({ where: { id: e.id }, data: { role: dto.role, consentAt: now, confirmMailAt: now, confirmedAt: null, unsubscribedAt: null } })
-      : await this.prisma.waitlistEntry.create({ data: { email, role: dto.role, token: randomBytes(24).toString('hex') } });
+      ? await this.prisma.waitlistEntry.update({ where: { id: e.id }, data: { role: dto.role, token, confirmMailAt: new Date() } })
+      : await this.prisma.waitlistEntry.create({ data: { email, role: dto.role, token } });
     const url = this.link(`/lista/confirmar/${row.token}`);
     const text = `Ya casi estás dentro.\n\nConfirma tu correo aquí: ${url}\n\n${LAUNCH[0].toUpperCase() + LAUNCH.slice(1)} te mandamos el enlace para descargar Ventigo. Si no fuiste tú, ignora este correo.`;
     try {
@@ -84,8 +84,13 @@ export class WaitlistService {
     return { ok: true };
   }
 
+  /** El consentimiento cuenta desde que el dueño del correo confirma (también al volver tras darse de baja). */
   async confirm(token: string) {
-    const r = await this.prisma.waitlistEntry.updateMany({ where: { token, unsubscribedAt: null, confirmedAt: null }, data: { confirmedAt: new Date() } });
+    const now = new Date();
+    const r = await this.prisma.waitlistEntry.updateMany({
+      where: { token, OR: [{ confirmedAt: null }, { unsubscribedAt: { not: null } }] },
+      data: { confirmedAt: now, consentAt: now, unsubscribedAt: null },
+    });
     return r.count > 0 || (await this.prisma.waitlistEntry.count({ where: { token, unsubscribedAt: null } })) > 0;
   }
 
@@ -184,7 +189,15 @@ class WaitlistController {
 class WaitlistPagesController {
   constructor(private readonly waitlist: WaitlistService) {}
 
+  // Igual que la baja: GET solo muestra el botón, porque los antivirus del correo abren los enlaces solos.
   @Get('confirmar/:token') @ApiExcludeEndpoint()
+  @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
+  askConfirm(@Param('token') token: string) {
+    return shell('Confirmar mi correo', `<h1>Un toque más y estás en la lista.</h1>
+<form method="post" action="/lista/confirmar/${esc(token)}"><button>Confirmar mi correo</button></form>${back}`);
+  }
+
+  @Post('confirmar/:token') @HttpCode(200) @ApiExcludeEndpoint()
   @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
   async confirm(@Param('token') token: string) {
     return (await this.waitlist.confirm(token))

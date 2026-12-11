@@ -27,11 +27,11 @@ describe('WaitlistService.join', () => {
     expect(t.sent).toEqual(['ana@gmail.com']);
   });
 
-  it('ya confirmado: no manda otro correo, solo actualiza si compra o vende', async () => {
+  it('ya confirmado: no manda otro correo ni deja que un extraño le cambie el perfil', async () => {
     const t = setup({ id: 1, email: 'ana@gmail.com', role: 'BUYER', token: 'x', confirmedAt: old, unsubscribedAt: null, confirmMailAt: old });
     await t.svc.join({ ...dto, role: 'SELLER' });
     expect(t.sent).toEqual([]);
-    expect(t.row().role).toBe('SELLER');
+    expect(t.row().role).toBe('BUYER');
   });
 
   it('sin confirmar: no reenvía antes de una hora, sí después', async () => {
@@ -43,17 +43,32 @@ describe('WaitlistService.join', () => {
     expect(later.sent).toEqual(['ana@gmail.com']);
   });
 
-  it('dado de baja: vuelve a pedir confirmación aunque haga menos de una hora', async () => {
-    const t = setup({ id: 1, email: 'ana@gmail.com', role: 'BUYER', token: 'x', confirmedAt: old, unsubscribedAt: new Date(), confirmMailAt: new Date() });
+  it('dado de baja: pide confirmación con un enlace nuevo y sigue de baja hasta que el dueño confirme', async () => {
+    const off = new Date(Date.now() - 3_600_000 * 3);
+    const t = setup({ id: 1, email: 'ana@gmail.com', role: 'BUYER', token: 'x', confirmedAt: old, unsubscribedAt: off, confirmMailAt: old });
     await t.svc.join(dto);
     expect(t.sent).toEqual(['ana@gmail.com']);
-    expect(t.row().confirmedAt).toBeNull();
-    expect(t.row().unsubscribedAt).toBeNull();
+    expect(t.row().unsubscribedAt).toBe(off);
+    expect(t.row().token).not.toBe('x');
+    const spam = setup({ id: 1, email: 'ana@gmail.com', role: 'BUYER', token: 'x', confirmedAt: old, unsubscribedAt: off, confirmMailAt: new Date() });
+    await spam.svc.join(dto);
+    expect(spam.sent).toEqual([]); // la baja no salta el límite de un correo por hora
   });
 
   it('si el correo falla, avisa y deja reintentar de inmediato', async () => {
     const t = setup(undefined, true);
     await expect(t.svc.join(dto)).rejects.toThrow('No pudimos enviarte el correo');
     expect(t.row().confirmMailAt.getTime()).toBe(0);
+  });
+});
+
+describe('WaitlistService.confirm', () => {
+  it('confirma (y reactiva una baja) solo con el enlace, y guarda desde cuándo acepta', async () => {
+    let where: any, data: any;
+    const prisma = { waitlistEntry: { updateMany: async (a: any) => ((where = a.where), (data = a.data), { count: 1 }) } };
+    const svc = new WaitlistService(prisma as any, {} as any, { get: () => undefined } as any);
+    expect(await svc.confirm('tok')).toBe(true);
+    expect(where).toEqual({ token: 'tok', OR: [{ confirmedAt: null }, { unsubscribedAt: { not: null } }] });
+    expect(data).toMatchObject({ unsubscribedAt: null, confirmedAt: expect.any(Date), consentAt: expect.any(Date) });
   });
 });
