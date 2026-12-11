@@ -147,3 +147,39 @@ describe('LiveService.endAbandoned', () => {
     f.mockRestore();
   });
 });
+
+describe('LiveService: yapa', () => {
+  const make = (settings: any, count = 21) => {
+    const saved: any[] = [];
+    const prisma = {
+      liveSession: {
+        findUnique: async () => ({ settings }),
+        findFirst: async () => ({ id: 'l1', settings, status: LiveStatus.LIVE }),
+        update: async (a: any) => saved.push(a.data.settings),
+      },
+      hold: { count: async (a: any) => (a.where.liveSessionId === 'l1' && a.where.status.not === 'CANCELLED' ? count : -1) },
+    };
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const emitted: any[] = [];
+    svc.emit = (_id, ev, data) => emitted.push([ev, data]);
+    return { svc, emitted, saved };
+  };
+
+  it('avisa a la sala cuántos pedidos van, solo si hay meta', async () => {
+    const on = make({ yapaGoal: 30, yapaPrize: 'scrunchie' });
+    await on.svc.yapaTick('l1');
+    expect(on.emitted).toEqual([['yapa', { count: 21 }]]);
+    const off = make({ yapaGoal: 0 });
+    await off.svc.yapaTick('l1');
+    expect(off.emitted).toEqual([]);
+  });
+
+  it('con meta exige el premio; al guardarla manda las opciones y el conteo actual', async () => {
+    const a = make({});
+    await expect(a.svc.updateSettings('host', 'l1', { yapaGoal: 30, yapaPrize: '' })).rejects.toMatchObject({ status: 400 });
+    const b = make({ yapaGoal: 30, yapaPrize: 'scrunchie' });
+    await b.svc.updateSettings('host', 'l1', { yapaGoal: 30, yapaPrize: 'scrunchie' });
+    expect(b.saved[0]).toMatchObject({ yapaGoal: 30, yapaPrize: 'scrunchie' });
+    expect(b.emitted.map(([ev]) => ev)).toEqual(['settings', 'yapa']);
+  });
+});

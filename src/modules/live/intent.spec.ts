@@ -26,6 +26,14 @@ describe('parseHoldIntent', () => {
     '3 soles es mucho',
     '2 personas',
   ])('«%s» es un comentario normal', (text) => expect(parseHoldIntent(text)).toBeNull());
+
+  it('con palabra propia separa con esa y ya no con las de siempre', () => {
+    expect(parseHoldIntent('La llevo 3 M', 'la llevo')).toEqual({ code: 3, option: 'm' });
+    expect(parseHoldIntent('yó', 'Yo')).toEqual({});
+    expect(parseHoldIntent('mío', 'la llevo')).toBeNull();
+    expect(parseHoldIntent('3', 'la llevo')).toEqual({ code: 3 }); // el número sigue sirviendo
+    expect(parseHoldIntent('no la llevo', 'la llevo')).toBeNull();
+  });
 });
 
 describe('matchOption', () => {

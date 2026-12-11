@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { LiveMode, Visibility } from '@prisma/client';
-import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
+import { Transform } from 'class-transformer';
 
 export class CreateLiveDto {
   @IsString() @Length(3, 80) title: string;
@@ -30,12 +31,21 @@ export class ProductRefDto {
 export class LiveSettingsDto {
   @ApiProperty({ required: false, description: 'Separar escribiendo «lo quiero», «mío», «separo» o el número del producto' })
   @IsOptional() @IsBoolean() commentToHold?: boolean;
+  @ApiProperty({ required: false, description: 'Palabra clave para separar en este LIVE («la llevo», «yo»…). Vacía = «lo quiero», «mío» y «separo»' })
+  @IsOptional() @IsString() @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
+  @Matches(/^[\p{L} ]{0,20}$/u, { message: 'La palabra clave solo puede tener letras (hasta 20)' })
+  keyword?: string;
   @ApiProperty({ required: false, description: 'Avisar a todos «Alguien separó…» (sin nombre)' })
   @IsOptional() @IsBoolean() announce?: boolean;
   @ApiProperty({ required: false, description: 'Comentarios sobre el video para quien mira (apagado: detrás de un botón)' })
   @IsOptional() @IsBoolean() showChat?: boolean;
   @ApiProperty({ required: false, description: 'Lista de quién separó encima del video de quien transmite' })
   @IsOptional() @IsBoolean() showHolds?: boolean;
+  @ApiProperty({ required: false, description: 'Yapa: cuántos pedidos del LIVE hacen falta para el premio. 0 = sin yapa' })
+  @IsOptional() @IsInt() @Min(0) @Max(999) yapaGoal?: number;
+  @ApiProperty({ required: false, description: 'Yapa: lo que la tienda regala al llegar a la meta («un scrunchie en cada pedido», «canto un vals»)' })
+  @IsOptional() @IsString() @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value)) @MaxLength(80)
+  yapaPrize?: string;
 }
 
 export class OfferDto {

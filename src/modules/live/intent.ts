@@ -16,11 +16,13 @@ const normalize = (s: string) =>
     .replace(/\s+/g, ' ')
     .trim();
 
-export function parseHoldIntent(text: string): HoldIntent | null {
+/** `keyword`: la palabra que eligió quien transmite («la llevo», «yo»…); vacía = las de siempre. */
+export function parseHoldIntent(text: string, keyword = ''): HoldIntent | null {
   if (/[?¿]/.test(text)) return null; // una pregunta no separa
   const t = normalize(text);
+  const own = normalize(keyword);
   let rest: string;
-  const kw = KEYWORDS.find((k) => t === k || t.startsWith(k + ' '));
+  const kw = (own ? [own] : KEYWORDS).find((k) => t === k || t.startsWith(k + ' '));
   if (kw) rest = t.slice(kw.length).trim();
   else if (/^\d{1,3}( |$)/.test(t)) rest = t; // solo el número: «3» o «3 m»
   else return null;

@@ -37,8 +37,9 @@ const PRODUCT_CARD = {
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
 
 // Opciones del LIVE (botón ⋯ de quien transmite). Lo nuevo viene encendido; lo que más tapa el video, apagado.
-export type LiveSettings = { commentToHold: boolean; announce: boolean; showChat: boolean; showHolds: boolean };
-export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, announce: true, showChat: true, showHolds: false };
+// Yapa: meta de pedidos del LIVE (0 = sin yapa) y lo que la tienda regala al llegar.
+export type LiveSettings = { commentToHold: boolean; keyword: string; announce: boolean; showChat: boolean; showHolds: boolean; yapaGoal: number; yapaPrize: string };
+export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, keyword: '', announce: true, showChat: true, showHolds: false, yapaGoal: 0, yapaPrize: '' };
 const settingsOf = (j: Prisma.JsonValue | null | undefined): LiveSettings => ({
   ...DEFAULT_SETTINGS,
   ...(j && typeof j === 'object' && !Array.isArray(j) ? (j as Partial<LiveSettings>) : {}),
@@ -327,6 +328,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const { products, offers, games, hostId, settings, ...rest } = l;
     const ids = l.store ? await this.productCodes(l.store.id) : [];
     const game = games[0] ?? null;
+    const yapaCount = settingsOf(settings).yapaGoal > 0 ? await this.yapaCount(id) : 0;
     const myChoice = game && viewerId ? (await this.prisma.liveGameAnswer.findUnique({ where: { gameId_userId: { gameId: game.id, userId: viewerId } } }))?.choice ?? null : null;
     return {
       ...rest,
@@ -336,6 +338,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       pinned: products[0] ? withCode(products[0].product, ids) : null,
       offer: offers[0] ? offerView(offers[0]) : null,
       game: game && { ...game, myChoice },
+      yapaCount,
     };
   }
 
@@ -413,7 +416,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (!l || !canWatch) return null;
     const s = settingsOf(l.settings);
     // Quien transmite siempre conversa: su «2» es una respuesta, no un pedido.
-    const intent = l.mode === LiveMode.COMMERCE && l.storeId && s.commentToHold && l.hostId !== user.id ? parseHoldIntent(text) : null;
+    const intent = l.mode === LiveMode.COMMERCE && l.storeId && s.commentToHold && l.hostId !== user.id ? parseHoldIntent(text, s.keyword) : null;
     if (intent && l.storeId) {
       const ids = intent.code ? await this.productCodes(l.storeId) : [];
       const productId = intent.code ? ids[intent.code - 1] : l.products[0]?.productId;
@@ -489,6 +492,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
     this.emit(id, 'stock', { productId: p.id, stock: r.stock, ...(r.offerUnitsLeft != null && { offerUnitsLeft: r.offerUnitsLeft }) });
     if (settingsOf(l.settings).announce) this.emit(id, 'held', { productId: p.id, title: p.title, stock: r.stock });
+    await this.yapaTick(id);
     return { status: 'HELD', product, option, hold: r.hold };
   }
 
@@ -498,15 +502,31 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     await this.gate.undo(id, r.productId, r.option, userId);
     const p = await this.prisma.product.findUnique({ where: { id: r.productId }, select: { stock: true } });
     this.emit(id, 'stock', { productId: r.productId, stock: p?.stock ?? 0 });
+    await this.yapaTick(id);
     return { ok: true };
   }
 
   async updateSettings(hostId: string, id: string, dto: LiveSettingsDto) {
     const l = await this.hostLive(hostId, id);
     const settings = { ...settingsOf(l.settings), ...dto };
+    if (settings.yapaGoal > 0 && !settings.yapaPrize) throw new BadRequestException('Escribe cuál es la yapa');
+    if (blockedComment(settings.yapaPrize)) throw new BadRequestException(BLOCKED_COMMENT_MESSAGE);
     await this.prisma.liveSession.update({ where: { id }, data: { settings } });
     this.emit(id, 'settings', settings);
+    if (dto.yapaGoal !== undefined) await this.yapaTick(id); // al poner la meta a mitad del LIVE, la barra arranca con lo que ya va
     return settings;
+  }
+
+  // Cuenta todo lo separado en el LIVE menos lo deshecho: lo que vence sin pagar sigue sumando, así la barra no retrocede sola.
+  private yapaCount(id: string) {
+    return this.prisma.hold.count({ where: { liveSessionId: id, status: { not: HoldStatus.CANCELLED } } });
+  }
+
+  /** Avisa a la sala cuántos pedidos van para la yapa (solo si la tienda puso meta). */
+  async yapaTick(id: string) {
+    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { settings: true } });
+    if (!l || settingsOf(l.settings).yapaGoal <= 0) return;
+    this.emit(id, 'yapa', { count: await this.yapaCount(id) });
   }
 
   // Número de cada producto en la tienda («lo quiero 3»): orden de creación, así no cambia en pleno LIVE.
@@ -638,6 +658,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       h.offerId ? this.prisma.liveOffer.findUnique({ where: { id: h.offerId }, select: { unitsLeft: true } }) : null,
     ]);
     this.emit(id, 'stock', { productId: dto.productId, stock: p?.stock ?? 0, ...(offer && { offerUnitsLeft: offer.unitsLeft }) });
+    await this.yapaTick(id);
     return h;
   }
 
