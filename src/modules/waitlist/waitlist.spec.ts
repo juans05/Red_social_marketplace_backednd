@@ -72,3 +72,14 @@ describe('WaitlistService.confirm', () => {
     expect(data).toMatchObject({ unsubscribedAt: null, confirmedAt: expect.any(Date), consentAt: expect.any(Date) });
   });
 });
+
+describe('WaitlistService.unsubscribe', () => {
+  it('da de baja y cambia el enlace, así un correo viejo no reactiva', async () => {
+    let a: any;
+    const svc = new WaitlistService({ waitlistEntry: { updateMany: async (x: any) => ((a = x), { count: 1 }) } } as any, {} as any, { get: () => undefined } as any);
+    await svc.unsubscribe('tok');
+    expect(a.where).toEqual({ token: 'tok', unsubscribedAt: null });
+    expect(a.data.token).toMatch(/^[0-9a-f]{48}$/);
+    expect(a.data.unsubscribedAt).toBeInstanceOf(Date);
+  });
+});

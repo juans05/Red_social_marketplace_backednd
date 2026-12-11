@@ -94,8 +94,9 @@ export class WaitlistService {
     return r.count > 0 || (await this.prisma.waitlistEntry.count({ where: { token, unsubscribedAt: null } })) > 0;
   }
 
+  // El enlace cambia al darse de baja: el de un correo viejo ya no sirve para volver a confirmar.
   async unsubscribe(token: string) {
-    await this.prisma.waitlistEntry.updateMany({ where: { token, unsubscribedAt: null }, data: { unsubscribedAt: new Date() } });
+    await this.prisma.waitlistEntry.updateMany({ where: { token, unsubscribedAt: null }, data: { unsubscribedAt: new Date(), token: randomBytes(24).toString('hex') } });
   }
 
   async stats() {
