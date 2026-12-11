@@ -3,7 +3,14 @@ import { DeliveryMethod, Prisma } from '@prisma/client';
 
 const D = Prisma.Decimal;
 
-export const HOLD_MINUTES = 30; // "Separar" aparta la prenda 30 min
+export const HOLD_MINUTES = 30; // "Separar" aparta la prenda 30 min (fuera de un LIVE, o si la tienda no eligió otro tiempo)
+/** Tiempos que la tienda puede elegir para su LIVE: de 10 min a 24 h. */
+export const HOLD_CHOICES = [10, 15, 30, 60, 120, 1440] as const;
+/** Minutos que se guarda lo separado en un LIVE, según sus opciones (LiveSession.settings). */
+export const holdMinutesOf = (settings: unknown): number => {
+  const m = settings && typeof settings === 'object' && !Array.isArray(settings) ? (settings as { holdMinutes?: unknown }).holdMinutes : undefined;
+  return (HOLD_CHOICES as readonly unknown[]).includes(m) ? (m as number) : HOLD_MINUTES;
+};
 export const PAY_MINUTES = 60; // tiempo para subir el comprobante una vez creado el pedido
 export const MAX_ACTIVE_HOLDS = 10; // evita que una sola persona acapare el stock de un LIVE
 

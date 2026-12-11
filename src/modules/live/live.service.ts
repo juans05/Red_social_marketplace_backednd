@@ -12,7 +12,7 @@ import { Namespace } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceService } from '../commerce/commerce.service';
-import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, discounted } from '../commerce/pricing';
+import { HOLD_CHOICES, MAX_ACTIVE_HOLDS, discounted, holdMinutesOf } from '../commerce/pricing';
 import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
 import { HoldGate } from './gate';
 import { matchOption, parseHoldIntent } from './intent';
@@ -37,9 +37,9 @@ const PRODUCT_CARD = {
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
 
 // Opciones del LIVE (botón ⋯ de quien transmite). Lo nuevo viene encendido; lo que más tapa el video, apagado.
-// Yapa: meta de pedidos del LIVE (0 = sin yapa) y lo que la tienda regala al llegar.
-export type LiveSettings = { commentToHold: boolean; keyword: string; announce: boolean; showChat: boolean; showHolds: boolean; yapaGoal: number; yapaPrize: string };
-export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, keyword: '', announce: true, showChat: true, showHolds: false, yapaGoal: 0, yapaPrize: '' };
+// Yapa: meta de pedidos del LIVE (0 = sin yapa) y lo que la tienda regala al llegar. holdMinutes: cuánto se guarda lo separado.
+export type LiveSettings = { commentToHold: boolean; keyword: string; announce: boolean; showChat: boolean; showHolds: boolean; yapaGoal: number; yapaPrize: string; holdMinutes: number };
+export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, keyword: '', announce: true, showChat: true, showHolds: false, yapaGoal: 0, yapaPrize: '', holdMinutes: 30 };
 const settingsOf = (j: Prisma.JsonValue | null | undefined): LiveSettings => ({
   ...DEFAULT_SETTINGS,
   ...(j && typeof j === 'object' && !Array.isArray(j) ? (j as Partial<LiveSettings>) : {}),
@@ -75,7 +75,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    this.gate = new HoldGate(this.config.get<string>('REDIS_URL'), HOLD_MINUTES * 60);
+    this.gate = new HoldGate(this.config.get<string>('REDIS_URL'), Math.max(...HOLD_CHOICES) * 60);
     if (process.env.NODE_ENV === 'test') return;
     this.timer = setInterval(() => this.sweep().catch((e) => this.log.error(e)), 15_000);
   }
@@ -477,11 +477,12 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       option = matchOption(written, p.options);
       if (!option) return { status: 'CHOOSE', product, options: p.options.map((label) => ({ label, stock: stockOf(label) })) };
     }
-    const gate = await this.gate.take(id, p.id, option, userId, async () => (option ? stockOf(option) : p.stock));
+    const minutes = holdMinutesOf(l.settings);
+    const gate = await this.gate.take(id, p.id, option, userId, async () => (option ? stockOf(option) : p.stock), minutes * 60);
     if (gate !== 'PASS') return { status: gate, product };
     let r: Awaited<ReturnType<CommerceService['holdNow']>>;
     try {
-      r = await this.commerce.holdNow({ userId, liveId: id, productId: p.id, storeId: p.storeId, option, hasVariants: p.variants.length > 0, price: p.price, offer });
+      r = await this.commerce.holdNow({ userId, liveId: id, productId: p.id, storeId: p.storeId, option, hasVariants: p.variants.length > 0, price: p.price, offer, minutes });
     } catch (e) {
       await this.gate.undo(id, p.id, option, userId);
       throw e;

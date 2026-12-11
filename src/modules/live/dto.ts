@@ -2,6 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 import { LiveMode, Visibility } from '@prisma/client';
 import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { HOLD_CHOICES } from '../commerce/pricing';
 
 export class CreateLiveDto {
   @IsString() @Length(3, 80) title: string;
@@ -43,6 +44,8 @@ export class LiveSettingsDto {
   @IsOptional() @IsBoolean() showHolds?: boolean;
   @ApiProperty({ required: false, description: 'Yapa: cuántos pedidos del LIVE hacen falta para el premio. 0 = sin yapa' })
   @IsOptional() @IsInt() @Min(0) @Max(999) yapaGoal?: number;
+  @ApiProperty({ required: false, enum: HOLD_CHOICES, description: 'Minutos que se guarda lo separado en este LIVE (30 si no se elige)' })
+  @IsOptional() @IsIn(HOLD_CHOICES as unknown as number[], { message: 'Elige 10, 15 o 30 minutos, 1 hora, 2 horas o 24 horas' }) holdMinutes?: number;
   @ApiProperty({ required: false, description: 'Yapa: lo que la tienda regala al llegar a la meta («un scrunchie en cada pedido», «canto un vals»)' })
   @IsOptional() @IsString() @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value)) @MaxLength(80)
   yapaPrize?: string;

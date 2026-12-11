@@ -46,14 +46,15 @@ export class HoldGate {
   }
 
   /** Antes de ir a Postgres. [stock] carga lo que hay si Redis aún no lo sabe. */
-  async take(liveId: string, productId: string, option: string | null, userId: string, stock: () => Promise<number>): Promise<GateResult> {
+  /** [seconds]: lo que dura el separado en este LIVE; mientras tanto la misma persona no vuelve a pasar por el mismo producto. */
+  async take(liveId: string, productId: string, option: string | null, userId: string, stock: () => Promise<number>, seconds = this.tookSeconds): Promise<GateResult> {
     if (!this.redis) return 'PASS';
     const k = this.keys(liveId, productId, option, userId);
     try {
-      let r = await this.redis.lqTake(k.stock, k.took, this.tookSeconds);
+      let r = await this.redis.lqTake(k.stock, k.took, seconds);
       if (r === -1) {
         await this.redis.set(k.stock, await stock(), 'EX', STOCK_TTL, 'NX');
-        r = await this.redis.lqTake(k.stock, k.took, this.tookSeconds);
+        r = await this.redis.lqTake(k.stock, k.took, seconds);
       }
       return r === 0 ? 'SOLD_OUT' : r === -2 ? 'ALREADY' : 'PASS';
     } catch {

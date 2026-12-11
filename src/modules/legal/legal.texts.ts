@@ -83,8 +83,8 @@ y la emisión de comprobantes de pago, según el Código de Protección y Defens
 <li>Ventigo responde por su propio servicio de intermediación: que la app funcione, que la información que mostramos sea
 correcta y que atendamos tu reclamo. Si tienes un problema con una compra, puedes registrarlo en nuestro
 <a href="/legal/reclamaciones">Libro de Reclamaciones</a>: lo atendemos y, si corresponde a la tienda, se lo trasladamos.</li>
-<li><b>Separar:</b> al separar un producto se reserva por 30 minutos. Si no completas el pedido en ese tiempo, la reserva se
-libera sola.</li>
+<li><b>Separar:</b> al separar un producto se reserva por 30 minutos, o por el tiempo que la tienda indique en su LIVE (de 10 minutos
+a 24 horas; la app te lo muestra al separar). Si no completas el pedido en ese tiempo, la reserva se libera sola.</li>
 <li><b>Pago:</b> pagas directamente a la tienda por Yape o Plin y subes la captura del pago en la app dentro de los 60 minutos.
 La tienda confirma o rechaza el comprobante (si lo rechaza debe indicar el motivo). Nunca pagues fuera de lo que la app
 indica.</li>

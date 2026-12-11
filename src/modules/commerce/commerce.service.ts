@@ -7,7 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, UpdateProductDto } from './dto';
-import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, orderTotals } from './pricing';
+import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, holdMinutesOf, orderTotals } from './pricing';
 
 type Tx = Prisma.TransactionClient;
 
@@ -324,9 +324,11 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       let unitPrice = new Prisma.Decimal(p.price);
       let offerId: string | null = null;
       let liveSessionId: string | null = null;
+      let minutes = HOLD_MINUTES;
       if (dto.liveSessionId) {
-        const live = await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE, storeId: p.storeId }, select: { id: true } });
+        const live = await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE, storeId: p.storeId }, select: { id: true, settings: true } });
         liveSessionId = live?.id ?? null;
+        if (live) minutes = holdMinutesOf(live.settings);
         const offer = live && await tx.liveOffer.findFirst({ where: { liveSessionId: live.id, productId: p.id, endsAt: { gt: new Date() }, unitsLeft: { gt: 0 } }, select: { id: true, percent: true } });
         // La unidad de la oferta se descuenta de forma atómica: si otra persona ganó la última, se separa a precio normal.
         if (offer && (await tx.liveOffer.updateMany({ where: { id: offer.id, unitsLeft: { gt: 0 } }, data: { unitsLeft: { decrement: 1 } } })).count) {
@@ -335,7 +337,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         }
       }
       return tx.hold.create({
-        data: { userId, productId: p.id, storeId: p.storeId, option: dto.option || null, unitPrice, offerId, liveSessionId, expiresAt: new Date(Date.now() + HOLD_MINUTES * 60_000) },
+        data: { userId, productId: p.id, storeId: p.storeId, option: dto.option || null, unitPrice, offerId, liveSessionId, expiresAt: new Date(Date.now() + minutes * 60_000) },
         select: { id: true, unitPrice: true, expiresAt: true, offerId: true },
       });
     });
@@ -379,7 +381,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   // perdería una unidad; Product.stock es la suma de sus tallas, así que no pasa mientras se muevan juntos.
   async holdNow(a: {
     userId: string; liveId: string; productId: string; storeId: string; option: string | null; hasVariants: boolean;
-    price: Prisma.Decimal; offer: { id: string; percent: number } | null;
+    price: Prisma.Decimal; offer: { id: string; percent: number } | null; minutes: number;
   }) {
     const id = `h${randomBytes(12).toString('hex')}`;
     const offerPrice = a.offer ? discounted(a.price, a.offer.percent) : a.price;
@@ -402,7 +404,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         INSERT INTO holds (id, "userId", "productId", "storeId", option, "unitPrice", "liveSessionId", "offerId", "expiresAt", "createdAt")
         SELECT ${id}, ${a.userId}, ${a.productId}, ${a.storeId}, ${a.option},
           CASE WHEN EXISTS (SELECT 1 FROM o) THEN ${offerPrice.toString()}::numeric ELSE ${a.price.toString()}::numeric END,
-          ${a.liveId}, (SELECT id FROM o), (now() AT TIME ZONE 'UTC') + ${Prisma.raw(`interval '${HOLD_MINUTES} minutes'`)}, now() AT TIME ZONE 'UTC'
+          ${a.liveId}, (SELECT id FROM o), (now() AT TIME ZONE 'UTC') + make_interval(mins => ${a.minutes}::int), now() AT TIME ZONE 'UTC'
         FROM p
         RETURNING id, "unitPrice", "expiresAt", "offerId"
       )
