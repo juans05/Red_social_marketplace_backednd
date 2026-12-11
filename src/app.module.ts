@@ -15,6 +15,7 @@ import { CommunitiesModule } from './modules/communities/communities.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { LegalModule } from './modules/legal/legal.module';
 import { PayoutsModule } from './modules/payouts/payouts.module';
+import { WaitlistModule } from './modules/waitlist/waitlist.module';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -43,6 +44,7 @@ import { HealthController } from './health.controller';
     ChatModule,
     LegalModule,
     PayoutsModule,
+    WaitlistModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

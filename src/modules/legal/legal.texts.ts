@@ -192,6 +192,8 @@ el resultado del cobro.</li>
 <li><b>Verificación de tienda:</b> para vender en LIVE, una selfie sosteniendo tu DNI, de 1 a 3 fotos de tu negocio y tu RUC
 si lo tienes. Se guardan de forma privada: solo los ve el equipo de Ventigo que verifica tiendas, cada vista queda
 registrada y nunca se muestran a otros usuarios.</li>
+<li><b>Lista de espera:</b> si te inscribes en ventigo.live antes del lanzamiento, tu correo, el perfil que elegiste (comprar, vender o hacer retos) y la
+fecha en que aceptaste que te escribamos.</li>
 <li><b>Datos técnicos:</b> dirección IP, tipo de dispositivo y app, token para enviarte notificaciones y registros de seguridad.</li>
 </ul>
 <p><b>Obligatorios y opcionales:</b> para crear la cuenta son obligatorios el correo, el nombre de usuario, el nombre, la
@@ -206,6 +208,8 @@ los eliges tú de tu galería.</p>
 <li>Darte el servicio: tu cuenta, mostrar tu contenido a quien elegiste, el chat, los pedidos y las membresías.</li>
 <li>Seguridad: verificar tu correo, proteger tu cuenta, prevenir fraudes y abusos, moderar contenido y atender denuncias.</li>
 <li>Avisos: notificaciones de la app y correos sobre tu cuenta (puedes desactivar las notificaciones en tu teléfono).</li>
+<li>Lista de espera: avisarte del lanzamiento de Ventigo, con un máximo de tres correos. Cada correo trae un enlace para
+darte de baja. Guardamos tu correo en la lista hasta que te des de baja o hasta seis meses después del lanzamiento.</li>
 <li>Cumplir la ley: obligaciones tributarias, contables y requerimientos de autoridades.</li>
 </ul>
 <p>No vendemos tus datos ni los usamos para publicidad de terceros. Si algún día queremos enviarte publicidad o

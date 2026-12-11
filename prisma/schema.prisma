@@ -1437,3 +1437,30 @@ model Complaint {
   @@index([respondedAt, createdAt])
   @@map("complaints")
 }
+
+// ============================================
+// LISTA DE ESPERA (ventigo.live antes del lanzamiento)
+// ============================================
+
+enum WaitlistRole {
+  BUYER
+  SELLER
+  CREATOR // gana con regalos y retos en LIVE
+}
+
+// Correo con consentimiento expreso (Ley 29733): consentAt prueba cuándo aceptó; token confirma y da de baja.
+model WaitlistEntry {
+  id             Int          @id @default(autoincrement())
+  email          String       @unique
+  role           WaitlistRole
+  token          String       @unique
+  consentAt      DateTime     @default(now())
+  confirmMailAt  DateTime     @default(now()) // último correo de confirmación: no se reenvía antes de 1 h
+  confirmedAt    DateTime?
+  unsubscribedAt DateTime?
+  lastSent       String? // último aviso masivo enviado (recordatorio, lanzamiento): reanudar sin repetir
+  createdAt      DateTime     @default(now())
+
+  @@index([confirmedAt, unsubscribedAt])
+  @@map("waitlist")
+}

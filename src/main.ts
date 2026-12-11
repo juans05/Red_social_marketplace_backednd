@@ -15,8 +15,8 @@ async function bootstrap() {
   app.use(httpBasics);
   app.useGlobalFilters(new AllExceptionsFilter());
 
-  // Sin prefijo: /u/:usuario (página pública del QR) y /legal (términos, privacidad, etc.).
-  app.setGlobalPrefix('api/v1', { exclude: ['u/:username', 'v/:id', 'legal', 'legal/:page'] });
+  // Sin prefijo: /u/:usuario (página pública del QR), /legal (términos, privacidad, etc.) y /lista (enlaces de los correos de la lista de espera).
+  app.setGlobalPrefix('api/v1', { exclude: ['u/:username', 'v/:id', 'legal', 'legal/:page', 'lista/confirmar/:token', 'lista/baja/:token'] });
   app.enableShutdownHooks();
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(',') || ['http://localhost:3000'],

@@ -18,7 +18,7 @@ export class MailService {
     return this.send(to, title, html, text);
   }
 
-  async send(to: string, subject: string, html: string, text: string) {
+  async send(to: string, subject: string, html: string, text: string, headers?: Record<string, string>) {
     const key = this.config.get<string>('RESEND_API_KEY');
     if (!key) {
       if (process.env.NODE_ENV === 'production') throw new Error('RESEND_API_KEY no está configurada');
@@ -29,7 +29,7 @@ export class MailService {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? this.config.get('RESEND_FROM_EMAIL') ?? 'Ventigo <onboarding@resend.dev>', to: [to], subject, html, text }),
+      body: JSON.stringify({ from: this.config.get('EMAIL_FROM') ?? this.config.get('RESEND_FROM_EMAIL') ?? 'Ventigo <onboarding@resend.dev>', to: [to], subject, html, text, headers }),
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) throw new Error(`Resend respondió ${res.status}: ${(await res.text()).slice(0, 300)}`);
