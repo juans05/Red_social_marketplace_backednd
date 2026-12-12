@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import {
-  HoldStatus, LiveStatus, NotificationType, OrderStatus, PaymentAttemptStatus, PaymentMethod, Prisma, ProductStatus, StoreStatus, UserRole, VerificationStatus,
+  HoldStatus, LiveMode, LiveStatus, NotificationType, OrderStatus, PaymentAttemptStatus, PaymentMethod, Prisma, ProductStatus, StoreStatus, UserRole, VerificationStatus,
 } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
-import { CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, UpdateProductDto } from './dto';
+import { AppearanceDto, CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, StoreProfileDto, UpdateProductDto } from './dto';
+import { median, orderCollections, profileError, profileOf, readableColor, storeFaqs } from './store-page';
 import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, holdMinutesOf, orderTotals } from './pricing';
 
 type Tx = Prisma.TransactionClient;
@@ -14,14 +15,20 @@ type Tx = Prisma.TransactionClient;
 
 const PRODUCT_SELECT = {
   id: true, storeId: true, title: true, description: true, price: true, currency: true, stock: true, status: true, images: true, options: true,
-  variantGroups: true, variants: { select: { label: true, stock: true } },
+  variantGroups: true, variants: { select: { label: true, stock: true } }, collection: true,
 } satisfies Prisma.ProductSelect;
 const STORE_PUBLIC = {
-  id: true, name: true, slug: true, description: true, logoUrl: true, verificationStatus: true, whatsappNumber: true,
+  id: true, name: true, slug: true, description: true, logoUrl: true, coverUrl: true, themeColor: true, verificationStatus: true, whatsappNumber: true,
   deliveryFee: true, deliveryArea: true, shippingFee: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.StoreSelect;
 const DELIVERY = { pickupAddress: true, deliveryFee: true, deliveryArea: true, shippingFee: true } satisfies Prisma.StoreSelect;
+const PAGE = { featuredProductIds: true, profile: true } satisfies Prisma.StoreSelect;
+const PAID = [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.FULFILLED];
+const LIMA_MS = -5 * 3600_000; // Perú no cambia de hora
+const limaDay = (d: Date) => new Date(new Date(d.getTime() + LIMA_MS).toISOString().slice(0, 10));
+// public_id de una imagen nuestra a partir de su URL (…/upload/<transformación>/v<versión>/<public_id>).
+const publicIdOf = (url: string | null) => url?.match(/\/v\d+\/(liveza\/[\w/]+)$/)?.[1] ?? null;
 const CATALOG_PAGE = 20;
 const ORDER_SELECT = {
   id: true, status: true, paymentMethod: true, currency: true, subtotal: true, discount: true, total: true, buyerNote: true,
@@ -65,12 +72,12 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async myStore(userId: string) {
     const s = await this.prisma.store.findUnique({
       where: { ownerId: userId },
-      select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true },
+      select: { ...STORE_PUBLIC, ...DELIVERY, ...PAGE, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true },
     });
     if (!s) return null;
     // Los documentos son privados: a la tienda solo se le dice qué envió, no se le devuelven los archivos.
     const { selfieDocId, businessPhotoIds, ...rest } = s;
-    return { ...rest, documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length } };
+    return { ...rest, profile: profileOf(s.profile), documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length }, taps7d: await this.taps7d(s.id) };
   }
 
   // La tienda envía (o corrige) sus documentos y vuelve a la cola de verificación.
@@ -110,15 +117,113 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async store(slugOrId: string) {
-    const store = await this.prisma.store.findFirst({ where: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE }, select: STORE_PUBLIC });
+  // Página pública de la tienda. Lo que la vendedora apagó no se manda; del dueño va solo el id (para «Seguir»)
+  // salvo que ella active «Atendida por».
+  async store(slugOrId: string, viewerId?: string): Promise<Record<string, any>> {
+    const store = await this.prisma.store.findFirst({
+      where: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE },
+      select: { ...STORE_PUBLIC, ...PAGE, pickupAddress: true, yapeNumber: true, plinNumber: true, createdAt: true },
+    });
     if (!store) throw new NotFoundException('Tienda no disponible');
-    const [products, rating] = await Promise.all([
+    const { featuredProductIds, profile: raw, pickupAddress, yapeNumber, plinNumber, createdAt, owner, ...pub } = store;
+    const p = profileOf(raw);
+    const [products, rating, sales, reviewed, followers, following, live] = await Promise.all([
       this.prisma.product.findMany({ where: { storeId: store.id, status: ProductStatus.ACTIVE }, orderBy: { createdAt: 'desc' }, select: PRODUCT_SELECT }),
       this.prisma.review.aggregate({ where: { storeId: store.id }, _avg: { rating: true }, _count: true }),
+      p.show.badges ? this.prisma.order.count({ where: { storeId: store.id, status: { in: PAID } } }) : 0,
+      p.show.badges
+        ? this.prisma.paymentAttempt.findMany({ where: { order: { storeId: store.id }, reviewedAt: { not: null } }, orderBy: { reviewedAt: 'desc' }, take: 20, select: { createdAt: true, reviewedAt: true } })
+        : [],
+      p.show.followers ? this.prisma.follow.count({ where: { followedId: owner.id } }) : null,
+      viewerId ? this.prisma.follow.findUnique({ where: { followerId_followedId: { followerId: viewerId, followedId: owner.id } } }) : null,
+      p.show.live ? this.prisma.liveSession.findFirst({ where: { hostId: owner.id, mode: LiveMode.COMMERCE, status: LiveStatus.LIVE }, select: { id: true } }) : null,
     ]);
-    const ratings = await this.productRatings(products.map((p) => p.id));
-    return { ...store, rating: { average: rating._avg.rating, count: rating._count }, products: products.map((p) => ({ ...p, rating: ratings.get(p.id) ?? null })) };
+    const ratings = await this.productRatings(products.map((x) => x.id));
+    const items = products.map((x) => ({ ...x, rating: ratings.get(x.id) ?? null }));
+    const byId = new Map(items.map((x) => [x.id, x]));
+    const counts = new Map<string, number>();
+    for (const x of items) if (x.collection) counts.set(x.collection, (counts.get(x.collection) ?? 0) + 1);
+    const minutes = reviewed.map((r) => (r.reviewedAt!.getTime() - r.createdAt.getTime()) / 60_000);
+    const pay = median(minutes);
+    return {
+      ...pub,
+      owner: p.show.owner ? owner : { id: owner.id },
+      pickup: !!pickupAddress,
+      pays: [yapeNumber && 'YAPE', plinNumber && 'PLIN'].filter(Boolean),
+      rating: { average: rating._avg.rating, count: rating._count },
+      products: items,
+      featured: p.show.featured ? featuredProductIds.map((id) => byId.get(id)).filter(Boolean) : [],
+      collections: orderCollections([...counts].map(([name, count]) => ({ name, count })), p.tabs),
+      profile: { show: p.show, ...(p.show.hours && p.hours && { hours: p.hours }), returns: p.returns, waTemplate: p.waTemplate },
+      ...(p.show.faq && { faq: storeFaqs({ ...store, pickupAddress, yapeNumber, plinNumber }, p) }),
+      ...(p.show.badges && {
+        badges: {
+          verified: store.verificationStatus === VerificationStatus.APPROVED,
+          ...(sales >= 5 && { sales }),
+          fastPay: minutes.length >= 5 && pay !== null && pay <= 30,
+          since: new Date(createdAt.getTime() + LIMA_MS).toISOString().slice(0, 7),
+        },
+      }),
+      ...(followers !== null && { followers }),
+      ...(viewerId && { following: !!following }),
+      ...(live && { live: live.id }),
+    };
+  }
+
+  async saveAppearance(userId: string, dto: AppearanceDto) {
+    const store = await this.prisma.store.findUnique({ where: { ownerId: userId }, select: { id: true, logoUrl: true, coverUrl: true } });
+    if (!store) throw new NotFoundException('Primero abre tu tienda');
+    if (dto.featuredProductIds?.length) {
+      const own = await this.prisma.product.findMany({ where: { id: { in: dto.featuredProductIds }, storeId: store.id }, select: { id: true } });
+      if (own.length !== dto.featuredProductIds.length) throw new BadRequestException('Ese producto no es de tu tienda');
+    }
+    const image = async (purpose: 'avatar' | 'cover', id: string | null | undefined, t: string) =>
+      id === undefined ? undefined : id === null ? null : this.cloudinary.imageUrl(await this.cloudinary.verifyUpload(userId, purpose, id), t);
+    const [logoUrl, coverUrl] = await Promise.all([image('avatar', dto.logoPublicId, 'c_fill,w_400,h_400'), image('cover', dto.coverPublicId, 'c_fill,w_1200,h_675')]);
+    await this.prisma.store.update({
+      where: { id: store.id },
+      data: {
+        ...(logoUrl !== undefined && { logoUrl }),
+        ...(coverUrl !== undefined && { coverUrl }),
+        ...(dto.themeColor !== undefined && { themeColor: dto.themeColor && readableColor(dto.themeColor) }),
+        ...(dto.featuredProductIds && { featuredProductIds: dto.featuredProductIds }),
+      },
+    });
+    // La imagen reemplazada o quitada se borra: no queda una portada vieja ocupando espacio.
+    for (const [now, before] of [[logoUrl, store.logoUrl], [coverUrl, store.coverUrl]] as const) {
+      const old = now !== undefined && now !== before ? publicIdOf(before) : null;
+      if (old) void this.cloudinary.destroy('image', old);
+    }
+    return this.myStore(userId);
+  }
+
+  async saveProfile(userId: string, dto: StoreProfileDto) {
+    const store = await this.prisma.store.findUnique({ where: { ownerId: userId }, select: { id: true } });
+    if (!store) throw new NotFoundException('Primero abre tu tienda');
+    const p = profileOf(dto);
+    const error = profileError(p);
+    if (error) throw new BadRequestException(error);
+    await this.prisma.store.update({ where: { id: store.id }, data: { profile: p } });
+    return this.myStore(userId);
+  }
+
+  // Un toque en una pregunta rápida o en WhatsApp, sumado al día de Lima. Una tienda que no existe se ignora.
+  async tap(slugOrId: string, kind: string, now = new Date()) {
+    const store = await this.prisma.store.findFirst({ where: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE }, select: { id: true } });
+    if (!store) return;
+    const day = limaDay(now);
+    await this.prisma.storeTap.upsert({
+      where: { storeId_kind_day: { storeId: store.id, kind, day } },
+      create: { storeId: store.id, kind, day, count: 1 },
+      update: { count: { increment: 1 } },
+    });
+  }
+
+  async taps7d(storeId: string, now = new Date()) {
+    const rows = await this.prisma.storeTap.groupBy({ by: ['kind'], where: { storeId, day: { gte: new Date(limaDay(now).getTime() - 6 * 86_400_000) } }, _sum: { count: true } });
+    const byKind = Object.fromEntries(rows.map((r) => [r.kind, r._sum.count ?? 0]));
+    const sum = (f: (k: string) => boolean) => rows.filter((r) => f(r.kind)).reduce((n, r) => n + (r._sum.count ?? 0), 0);
+    return { whatsapp: sum((k) => k === 'whatsapp'), faq: sum((k) => k.startsWith('faq:')), byKind };
   }
 
   // Catálogo de todas las tiendas: lo nuevo primero, solo con stock.

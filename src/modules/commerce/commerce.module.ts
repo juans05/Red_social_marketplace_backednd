@@ -3,12 +3,13 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole, VerificationStatus } from '@prisma/client';
 import { Auth } from '../auth/decorators/auth.decorator';
+import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommerceService } from './commerce.service';
 import {
-  CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, UpdateProductDto, VerificationDto,
+  AppearanceDto, CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, StoreProfileDto, TapDto, UpdateProductDto, VerificationDto,
 } from './dto';
 
 @ApiTags('Tiendas')
@@ -34,9 +35,28 @@ class StoresController {
     return this.commerce.submitDocuments(user, dto);
   }
 
-  @Get('stores/:slug')
-  store(@Param('slug') slug: string) {
-    return this.commerce.store(slug);
+  @Put('stores/me/appearance') @Auth()
+  @ApiOperation({ summary: 'Portada, logo, color (se oscurece si la letra blanca no se lee) y hasta 3 destacados' })
+  saveAppearance(@CurrentUser('id') userId: string, @Body() dto: AppearanceDto) {
+    return this.commerce.saveAppearance(userId, dto);
+  }
+
+  @Put('stores/me/profile') @Auth()
+  @ApiOperation({ summary: 'Información de la página: qué se muestra, horario, cambios, preguntas, pestañas y mensaje de WhatsApp' })
+  saveProfile(@CurrentUser('id') userId: string, @Body() dto: StoreProfileDto) {
+    return this.commerce.saveProfile(userId, dto);
+  }
+
+  @Get('stores/:slug') @OptionalAuth()
+  store(@Param('slug') slug: string, @CurrentUser('id') viewerId?: string) {
+    return this.commerce.store(slug, viewerId);
+  }
+
+  @Post('stores/:slug/tap') @HttpCode(204)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Cuenta un toque en una pregunta rápida o en WhatsApp (solo informativo)' })
+  async tap(@Param('slug') slug: string, @Body() dto: TapDto) {
+    await this.commerce.tap(slug, dto.kind);
   }
 
   @Get('stores/:slug/reviews')
