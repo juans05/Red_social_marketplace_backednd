@@ -472,6 +472,12 @@ model Store {
   selfieDocId         String? // selfie sosteniendo el DNI
   businessPhotoIds    String[]           @default([]) // fotos del local o de la mercadería (1 a 3)
   verificationNote    String?            @db.VarChar(300) // motivo del rechazo, lo ve la tienda
+  // Página de la tienda (la configura la vendedora): portada, color legible con letra blanca, hasta 3 destacados y
+  // la información en JSON (qué se muestra, horario, cambios, preguntas, pestañas, mensaje de WhatsApp). Ver store-page.ts.
+  coverUrl            String?
+  themeColor          String?            @db.VarChar(7) // #RRGGBB; null = fucsia Ventigo
+  featuredProductIds  String[]           @default([])
+  profile             Json?
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
@@ -481,6 +487,7 @@ model Store {
   holds    Hold[]
   coupons  Coupon[]
   reviews  Review[]
+  taps     StoreTap[]
 
   @@map("stores")
 }
@@ -505,6 +512,7 @@ model Product {
   images        String[]
   options       String[]      @default([]) // lo que elige el comprador. Con variantes: sus etiquetas ("Rojo / M"); sin ellas, tallas con un solo stock
   variantGroups Json? // [{ name: "Color", values: ["Rojo","Azul"] }, { name: "Talla", values: ["S","M"] }]
+  collection    String?       @db.VarChar(30) // pestaña en la página de la tienda ("Casacas"); la escribe la vendedora
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
@@ -1463,4 +1471,17 @@ model WaitlistEntry {
 
   @@index([confirmedAt, unsubscribedAt])
   @@map("waitlist")
+}
+
+// Toques en la página de la tienda (preguntas rápidas y WhatsApp), sumados por día de Lima. Solo informativo:
+// sirve para saber si las tiendas reciben tantas preguntas que haga falta un robot de WhatsApp.
+model StoreTap {
+  storeId String
+  store   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  kind    String   @db.VarChar(24) // whatsapp | faq:delivery | faq:c0 …
+  day     DateTime @db.Date
+  count   Int      @default(0)
+
+  @@id([storeId, kind, day])
+  @@map("store_taps")
 }

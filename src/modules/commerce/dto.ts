@@ -1,9 +1,10 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, VerificationStatus } from '@prisma/client';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
+  ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
+import { AUTO_FAQS, MAX_FAQS, TAP_KINDS } from './store-page';
 
 const PHONE = /^\+?\d{9,15}$/; // celular peruano (9 dígitos) o con código de país
 const FEE = /^\d{1,4}(\.\d{1,2})?$/; // soles; "0" = gratis
@@ -20,6 +21,59 @@ export class StoreDto {
   @IsOptional() @Matches(FEE, { message: 'Costo de delivery inválido' }) deliveryFee?: string | null;
   @IsOptional() @IsString() @MaxLength(120) deliveryArea?: string | null;
   @IsOptional() @Matches(FEE, { message: 'Costo de envío inválido' }) shippingFee?: string | null;
+}
+
+const clean = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') || null : value);
+
+// Apariencia de la página de la tienda. Ausente = no cambia; null = se quita.
+export class AppearanceDto {
+  @ApiPropertyOptional({ description: 'public_id de una foto subida con purpose=avatar; null quita el logo' })
+  @IsOptional() @IsString() @MaxLength(200) logoPublicId?: string | null;
+  @ApiPropertyOptional({ description: 'public_id de una foto subida con purpose=cover; null quita la portada' })
+  @IsOptional() @IsString() @MaxLength(200) coverPublicId?: string | null;
+  @ApiPropertyOptional({ example: '#7C3AED', description: 'Se oscurece si la letra blanca no se lee; la respuesta trae el color guardado' })
+  @IsOptional() @Matches(/^#[0-9A-Fa-f]{6}$/, { message: 'Color inválido: usa el formato #RRGGBB' }) themeColor?: string | null;
+  @ApiPropertyOptional({ description: 'Hasta 3 productos de la tienda, en orden' })
+  @IsOptional() @IsArray() @ArrayMaxSize(3, { message: 'Puedes destacar hasta 3 productos' }) @ArrayUnique() @IsString({ each: true }) @MaxLength(40, { each: true }) featuredProductIds?: string[];
+}
+
+class ShowDto {
+  @IsBoolean() badges: boolean;
+  @IsBoolean() live: boolean;
+  @IsBoolean() featured: boolean;
+  @IsBoolean() faq: boolean;
+  @IsBoolean() hours: boolean;
+  @IsBoolean() followers: boolean;
+  @IsBoolean() owner: boolean;
+}
+class HoursDto {
+  @ApiProperty({ example: [0, 1, 2, 3, 4, 5], description: '0 = lunes … 6 = domingo' })
+  @IsArray() @ArrayMaxSize(7) @IsInt({ each: true }) @Min(0, { each: true }) @Max(6, { each: true }) days: number[];
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'Hora inválida' }) open: string;
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, { message: 'Hora inválida' }) close: string;
+}
+class FaqDto {
+  @Transform(clean) @IsString({ message: 'Escribe la pregunta' }) @MaxLength(60) q: string;
+  @Transform(clean) @IsString({ message: 'Escribe la respuesta' }) @MaxLength(200) a: string;
+}
+class TabsDto {
+  @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) @MaxLength(30, { each: true }) order: string[];
+  @IsArray() @ArrayMaxSize(50) @IsString({ each: true }) @MaxLength(30, { each: true }) hidden: string[];
+}
+
+// Información de la página de la tienda: se manda completa cada vez.
+export class StoreProfileDto {
+  @ValidateNested() @Type(() => ShowDto) @IsDefined() show: ShowDto;
+  @IsOptional() @ValidateNested() @Type(() => HoursDto) hours?: HoursDto | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(200) returns?: string | null;
+  @IsArray() @IsIn(AUTO_FAQS as unknown as string[], { each: true }) faqOff: string[];
+  @IsArray() @ArrayMaxSize(MAX_FAQS, { message: `Puedes tener hasta ${MAX_FAQS} preguntas` }) @ValidateNested({ each: true }) @Type(() => FaqDto) faqs: FaqDto[];
+  @ValidateNested() @Type(() => TabsDto) @IsDefined() tabs: TabsDto;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(160) waTemplate?: string | null;
+}
+
+export class TapDto {
+  @IsIn(TAP_KINDS) kind: string;
 }
 
 export class VariantGroupDto {
@@ -40,6 +94,8 @@ class ProductExtrasDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => VariantStockDto) variants?: VariantStockDto[];
   @ApiPropertyOptional({ description: 'Fotos en orden (la primera es la portada): URL de una foto actual del producto o public_id de una nueva' })
   @IsOptional() @IsArray() @ArrayMaxSize(6) @IsString({ each: true }) @MaxLength(300, { each: true }) photos?: string[];
+  @ApiPropertyOptional({ example: 'Casacas', description: 'Pestaña en la página de la tienda; null la quita' })
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(30, { message: 'La pestaña puede tener hasta 30 letras' }) collection?: string | null;
 }
 
 export class ProductDto extends ProductExtrasDto {
