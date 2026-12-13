@@ -38,6 +38,9 @@ const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
 
 // Opciones del LIVE (botón ⋯ de quien transmite). Lo nuevo viene encendido; lo que más tapa el video, apagado.
 // Yapa: meta de pedidos del LIVE (0 = sin yapa) y lo que la tienda regala al llegar. holdMinutes: cuánto se guarda lo separado.
+/** Productos encendidos a la vez en la vitrina de un LIVE. */
+export const MAX_SHOWCASE = 6;
+
 export type LiveSettings = { commentToHold: boolean; keyword: string; announce: boolean; showChat: boolean; showHolds: boolean; yapaGoal: number; yapaPrize: string; holdMinutes: number };
 export const DEFAULT_SETTINGS: LiveSettings = { commentToHold: true, keyword: '', announce: true, showChat: true, showHolds: false, yapaGoal: 0, yapaPrize: '', holdMinutes: 30 };
 const settingsOf = (j: Prisma.JsonValue | null | undefined): LiveSettings => ({
@@ -305,7 +308,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true, title: true, mode: true, visibility: true, startedAt: true, thumbnailUrl: true, host: { select: USER_CARD },
         store: { select: { id: true, name: true, slug: true } },
-        products: { where: { pinnedAt: { not: null } }, select: { product: { select: PRODUCT_CARD } } },
+        products: { where: { pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, take: MAX_SHOWCASE, select: { product: { select: PRODUCT_CARD } } },
       },
     });
     return lives.map(({ products, ...l }) => ({ ...l, pinned: products[0]?.product ?? null, viewers: this.viewers(l.id) }));
@@ -319,7 +322,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true, title: true, description: true, mode: true, visibility: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD }, settings: true,
         store: { select: { id: true, name: true, slug: true, whatsappNumber: true } },
-        products: { where: { pinnedAt: { not: null } }, select: { product: { select: PRODUCT_CARD } } },
+        products: { where: { pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, take: MAX_SHOWCASE, select: { product: { select: PRODUCT_CARD } } },
         offers: { where: { endsAt: { gt: now } }, take: 1, orderBy: { createdAt: 'desc' }, select: { id: true, percent: true, units: true, unitsLeft: true, endsAt: true, product: { select: PRODUCT_CARD } } },
         games: { where: { resolvedAt: null, endsAt: { gt: now } }, take: 1, select: { id: true, question: true, options: true, prizePercent: true, endsAt: true } },
       },
@@ -335,6 +338,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       isHost: viewerId === hostId,
       viewers: this.viewers(id),
       settings: settingsOf(settings),
+      // Vitrina: lo encendido, lo último primero. pinned = el primero (apps viejas y «lo quiero» sin número).
+      showcase: products.map((p) => withCode(p.product, ids)),
       pinned: products[0] ? withCode(products[0].product, ids) : null,
       offer: offers[0] ? offerView(offers[0]) : null,
       game: game && { ...game, myChoice },
@@ -409,7 +414,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const [l, canWatch] = await Promise.all([
       this.prisma.liveSession.findFirst({
         where: { id, status: LiveStatus.LIVE, host: { blocking: { none: { blockedId: user.id } } } },
-        select: { id: true, hostId: true, mode: true, storeId: true, settings: true, products: { where: { pinnedAt: { not: null } }, select: { productId: true } } },
+        select: { id: true, hostId: true, mode: true, storeId: true, settings: true, products: { where: { pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, take: 1, select: { productId: true } } },
       }),
       this.canWatch(user.id, id),
     ]);
@@ -561,20 +566,35 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return p;
   }
 
+  // Vitrina: encender un producto lo pone primero sin apagar los demás. Pasado el tope se apaga el más antiguo.
   async pin(hostId: string, id: string, productId: string) {
     const l = await this.liveCommerce(hostId, id);
-    const product = await this.storeProduct(l.storeId, productId);
-    await this.prisma.$transaction([
-      this.prisma.liveProduct.updateMany({ where: { liveSessionId: id, pinnedAt: { not: null } }, data: { pinnedAt: null } }),
-      this.prisma.liveProduct.upsert({
-        where: { liveSessionId_productId: { liveSessionId: id, productId } },
-        create: { liveSessionId: id, productId, pinnedAt: new Date() },
-        update: { pinnedAt: new Date() },
-      }),
+    await this.storeProduct(l.storeId, productId);
+    await this.prisma.liveProduct.upsert({
+      where: { liveSessionId_productId: { liveSessionId: id, productId } },
+      create: { liveSessionId: id, productId, pinnedAt: new Date() },
+      update: { pinnedAt: new Date() },
+    });
+    const old = await this.prisma.liveProduct.findMany({ where: { liveSessionId: id, pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, skip: MAX_SHOWCASE, select: { productId: true } });
+    if (old.length) await this.prisma.liveProduct.updateMany({ where: { liveSessionId: id, productId: { in: old.map((o) => o.productId) } }, data: { pinnedAt: null } });
+    return this.emitShowcase(id, l.storeId);
+  }
+
+  async unpin(hostId: string, id: string, productId: string) {
+    const l = await this.liveCommerce(hostId, id);
+    await this.prisma.liveProduct.updateMany({ where: { liveSessionId: id, productId }, data: { pinnedAt: null } });
+    return this.emitShowcase(id, l.storeId);
+  }
+
+  private async emitShowcase(id: string, storeId: string) {
+    const [rows, ids] = await Promise.all([
+      this.prisma.liveProduct.findMany({ where: { liveSessionId: id, pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, take: MAX_SHOWCASE, select: { product: { select: PRODUCT_CARD } } }),
+      this.productCodes(storeId),
     ]);
-    const pinned = withCode(product, await this.productCodes(l.storeId));
-    this.emit(id, 'pinned', pinned);
-    return pinned;
+    const showcase = rows.map((r) => withCode(r.product, ids));
+    this.emit(id, 'showcase', showcase);
+    if (showcase[0]) this.emit(id, 'pinned', showcase[0]); // apps que aún no tienen vitrina
+    return showcase;
   }
 
   // Oferta relámpago: una a la vez. El producto pasa a pantalla y el descuento vale para lo que se separe en ese tiempo.

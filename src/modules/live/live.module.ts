@@ -96,6 +96,11 @@ class LiveController {
     return this.live.pin(userId, id, dto.productId);
   }
 
+  @Post('lives/:id/unpin') @Auth() @HttpCode(200)
+  unpin(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: ProductRefDto) {
+    return this.live.unpin(userId, id, dto.productId);
+  }
+
   @Post('lives/:id/offers') @Auth()
   offer(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: OfferDto) {
     return this.live.offer(userId, id, dto);
