@@ -36,6 +36,7 @@ const PRODUCT_CARD = {
   id: true, title: true, price: true, currency: true, stock: true, images: true, options: true, variantGroups: true, variants: { select: { label: true, stock: true } },
 } satisfies Prisma.ProductSelect;
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
+const dateEs = (d: Date) => d.toLocaleDateString('es-PE', { day: 'numeric', month: 'long', year: 'numeric' });
 
 // Opciones del LIVE (botón ⋯ de quien transmite). Lo nuevo viene encendido; lo que más tapa el video, apagado.
 // Yapa: meta de pedidos del LIVE (0 = sin yapa) y lo que la tienda regala al llegar. holdMinutes: cuánto se guarda lo separado.
@@ -102,6 +103,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     for (const g of games) await this.resolveGame(g.id);
     await this.enforceAudience();
     await this.endAbandoned(now.getTime());
+    await this.endRevokedTeamLives();
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
       select: { reservedSeconds: true, liveSession: { select: { id: true, hostId: true, startedAt: true } } },
@@ -109,6 +111,18 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     for (const r of reservations) {
       const elapsed = (now.getTime() - (r.liveSession.startedAt?.getTime() ?? now.getTime())) / 1000;
       if (elapsed >= r.reservedSeconds) await this.end(r.liveSession.hostId, r.liveSession.id, 'Se acabó el saldo de minutos');
+    }
+  }
+
+  // Si a quien transmite lo sacan del equipo, le quitan el LIVE o suspenden la tienda, su LIVE se corta (lo paga la dueña).
+  private async endRevokedTeamLives() {
+    const lives = await this.prisma.liveSession.findMany({
+      where: { status: { in: ACTIVE }, mode: LiveMode.COMMERCE, storeId: { not: null } },
+      select: { id: true, hostId: true, storeId: true },
+    });
+    for (const l of lives) {
+      const a = await this.access.access(l.hostId, l.storeId);
+      if (!a || !can(a, 'LIVE') || a.status !== StoreStatus.ACTIVE) await this.end(l.hostId, l.id, 'Ya no tienes permiso para vender en vivo con esta tienda');
     }
   }
 
@@ -123,23 +137,23 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return (await this.prisma.liveSession.findFirst({ where: { hostId, status: { in: ACTIVE } }, select: { id: true, title: true, status: true, mode: true } })) ?? null;
   }
 
+  // Una falta (WARN) deja sin LIVE durante la ventana: devuelve hasta cuándo, o null.
+  private async liveBanUntil(userId: string) {
+    const strike = await this.prisma.moderationAction.findFirst({
+      where: { targetUserId: userId, action: ModerationActionType.WARN, createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) } },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    return strike ? new Date(strike.createdAt.getTime() + STRIKE_WINDOW_DAYS * 86_400_000) : null;
+  }
+
   // LIVE social: cualquiera con correo verificado. LIVE comercial: tienda aprobada y saldo de minutos.
   private async assertCanBroadcast(user: AuthUser) {
-    const [strike, verifiedStore] = await Promise.all([
-      this.prisma.moderationAction.findFirst({
-        where: { targetUserId: user.id, action: ModerationActionType.WARN, createdAt: { gt: new Date(Date.now() - STRIKE_WINDOW_DAYS * 86_400_000) } },
-        orderBy: { createdAt: 'desc' },
-        select: { createdAt: true },
-      }),
+    const [until, verifiedStore] = await Promise.all([
+      this.liveBanUntil(user.id),
       this.prisma.store.findFirst({ where: { ownerId: user.id, verificationStatus: VerificationStatus.APPROVED }, select: { id: true } }),
     ]);
-    if (strike) {
-      const until = new Date(strike.createdAt.getTime() + STRIKE_WINDOW_DAYS * 86_400_000);
-      throw new ForbiddenException({
-        code: 'LIVE_STRIKE',
-        message: `Tienes una sanción reciente. Podrás hacer LIVE desde el ${until.toLocaleDateString('es-PE', { day: 'numeric', month: 'long', year: 'numeric' })}`,
-      });
-    }
+    if (until) throw new ForbiddenException({ code: 'LIVE_STRIKE', message: `Tienes una sanción reciente. Podrás hacer LIVE desde el ${dateEs(until)}` });
     if (!verifiedStore && user.createdAt > new Date(Date.now() - LIVE_MIN_ACCOUNT_DAYS * 86_400_000)) {
       throw new ForbiddenException({ code: 'LIVE_ACCOUNT_TOO_NEW', message: `Podrás hacer LIVE cuando tu cuenta tenga ${LIVE_MIN_ACCOUNT_DAYS} días` });
     }
@@ -157,6 +171,9 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       const a = await this.access.access(user.id, dto.storeId);
       if (!a) throw new BadRequestException({ code: 'NO_STORE', message: 'Abre tu tienda para vender en vivo' });
       await this.access.require(user.id, a.storeId, 'LIVE', { active: false });
+      // Las faltas de los LIVE de la tienda caen en la cuenta de la dueña: con una falta, nadie del equipo vende en vivo por ella.
+      const ownerBan = a.ownerId !== user.id ? await this.liveBanUntil(a.ownerId) : null;
+      if (ownerBan) throw new ForbiddenException({ code: 'STORE_LIVE_STRIKE', message: `Esta tienda tiene una sanción. Podrá hacer LIVE desde el ${dateEs(ownerBan)}` });
       const store = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { id: true, status: true, verificationStatus: true } });
       if (store.status !== StoreStatus.ACTIVE || store.verificationStatus !== VerificationStatus.APPROVED) {
         throw new ForbiddenException({ code: 'STORE_NOT_APPROVED', message: 'Esta tienda aún no está aprobada para vender en vivo' });
@@ -216,6 +233,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async start(hostId: string, id: string) {
     const l = await this.hostLive(hostId, id);
     if (l.status !== LiveStatus.CREATED) throw new ConflictException('Este LIVE ya empezó o terminó');
+    // Entre crear y empezar le pudieron quitar el permiso o suspender la tienda: se revisa otra vez antes de gastar minutos.
+    if (l.mode === LiveMode.COMMERCE && l.storeId) await this.access.require(hostId, l.storeId, 'LIVE');
     await this.prisma.$transaction(async (tx) => {
       if (l.mode === LiveMode.COMMERCE) {
         // Paga los minutos la dueña de la tienda, aunque transmita alguien de su equipo.

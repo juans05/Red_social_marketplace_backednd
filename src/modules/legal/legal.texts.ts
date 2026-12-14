@@ -13,7 +13,7 @@ export const EMPRESA = {
   bancoDatos: '[NOMBRE Y CÓDIGO DE INSCRIPCIÓN DEL BANCO DE DATOS «USUARIOS»]',
 };
 export const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const ACTUALIZADO = '8 de diciembre de 2026';
+const ACTUALIZADO = '14 de diciembre de 2026';
 
 const quien = `Ventigo es operada por ${EMPRESA.nombre}, con RUC ${EMPRESA.ruc} y domicilio en ${EMPRESA.domicilio}, Perú
 («Ventigo», «nosotros»). Puedes escribirnos a ${EMPRESA.correo}.`;
@@ -57,6 +57,9 @@ de nacimiento real; al mirar sin cuenta confirmas que eres mayor de edad.</li>
 difundirlo dentro de Ventigo y en enlaces que compartas. La licencia termina cuando borras el contenido o tu cuenta, salvo
 copias que debamos conservar por ley o por una denuncia en curso.</li>
 <li>Solo publica lo que tienes derecho a publicar: música, videos e imágenes de terceros requieren permiso.</li>
+<li><b>Página de tu tienda:</b> el nombre, el logo y la portada deben ser tuyos o contar con permiso de su titular. No puedes
+usar la marca o el logo de otra empresa ni hacerte pasar por otra tienda. Podemos quitar la portada, el logo o el nombre que
+incumplan esto (ver la sección 11).</li>
 <li><b>Música:</b> Ventigo no tiene licencias de música. En tus shorts y LIVE usa solo música tuya, música con permiso
 escrito de sus titulares o música libre de derechos que permita uso comercial. Esto incluye la música que suena de fondo.
 Si no, podemos silenciar o retirar el contenido o cortar el LIVE, y se suma una falta (ver la sección 11).</li>
@@ -99,6 +102,34 @@ suspenderla si vende productos prohibidos o incumple con sus compradores.</li>
 entregar ese pedido y atender su reclamo, nunca para publicidad ni para compartirlos, conforme a la Ley N.º 29733.</li>
 <li>Las ofertas, cuentas regresivas y stock que muestres deben ser reales. Está prohibido presionar o engañar al
 comprador con información falsa.</li>
+<li><b>La página de tu tienda es tu oferta.</b> Lo que publicas en ella (precios, formas de pago, entrega y su costo,
+horario, política de cambios, preguntas rápidas y sus respuestas) lo ofreces tú y debes cumplirlo y mantenerlo al día.
+Las respuestas automáticas se arman con los datos que tú cargas y valen como respuestas de tu tienda.</li>
+<li><b>Tu política de cambios no reemplaza la ley.</b> Si un producto llega fallado o no es lo que se ofreció, el comprador
+conserva sus derechos de la Ley N.º 29571 (cambio, reparación o devolución del dinero) y el Libro de Reclamaciones. Si
+lo que escribes contradice la ley, vale la ley.</li>
+<li><b>Insignias.</b> Ventigo las calcula con datos de la app; la tienda no puede editarlas, solo ocultarlas.
+«Verificada» significa que confirmamos la identidad de quien vende, no que garanticemos la calidad de sus productos.
+«Confirma pagos rápido» y la cantidad de ventas se calculan con sus pedidos recientes.</li>
+<li><b>WhatsApp</b> es un servicio de otra empresa: lo que se conversa allí queda fuera de Ventigo. Para tener la protección
+de la app, separa y paga dentro de Ventigo y sube ahí tu comprobante.</li>
+<li>Podemos ajustar cómo se ve la página de una tienda (por ejemplo, oscurecer su color para que se lea bien) sin cambiar
+lo que dice. Los textos de la página no pueden tener enlaces ni números de teléfono.</li>
+<li><b>Varias tiendas.</b> Una cuenta puede abrir hasta 5 tiendas. Cada tienda es de la cuenta que la abrió (su
+<b>titular</b>), que responde por ella ante los compradores y ante Ventigo.</li>
+<li><b>Equipo de tu tienda.</b> El titular puede invitar a otras cuentas como <b>administrador</b> o como
+<b>presentador</b> (quien hace los LIVE) y elegir qué puede hacer cada uno: productos, descuentos, pedidos, cobros,
+retirar o devolver dinero, configurar a los presentadores y hacer LIVE, con topes de descuento y premio. Solo el titular
+nombra administradores; un administrador con permiso puede configurar a los presentadores, y nadie puede dar un permiso
+o un tope mayor al que tiene. Cada invitación debe ser aceptada, y el titular puede quitar a alguien cuando quiera.</li>
+<li><b>El titular responde por su equipo.</b> Todo lo que haga alguien del equipo en nombre de la tienda (precios,
+ofertas, pedidos, cobros y LIVE de venta) se considera hecho por la tienda. Quien es parte de un equipo debe usar sus
+permisos solo para la tienda, seguir estas reglas y tratar los datos de los compradores igual que el titular.</li>
+<li><b>Minutos y faltas de los LIVE de venta.</b> Los minutos de un LIVE de venta se descuentan de la cuenta del titular,
+aunque transmita alguien de su equipo. Si cortamos un LIVE de venta por incumplir estas reglas, la falta se suma a la
+cuenta del titular, no a la de quien presentaba (a quien solo avisamos). Mientras esa falta esté vigente (90 días), nadie
+del equipo puede hacer LIVE de venta por esa tienda, y con 3 faltas en 90 días se suspende la cuenta del titular. Si a
+alguien le quitan el permiso o lo sacan del equipo, su LIVE de venta en curso se corta.</li>
 </ul>
 
 <h2>7. Comunidades</h2>
@@ -124,6 +155,8 @@ forma masiva; ni interferir con el funcionamiento de la app.</p>
 <li>Cualquier persona puede denunciar contenido, cuentas, tiendas o LIVE desde la app.</li>
 <li>Podemos quitar contenido, cortar un LIVE, suspender una tienda o suspender o cerrar una cuenta que incumpla estas reglas.
 Una cuenta que acumule 3 faltas graves en 90 días se suspende.</li>
+<li>Las faltas de un LIVE de venta de una tienda son de su titular, aunque lo haya hecho alguien de su equipo (ver la
+sección 6).</li>
 <li>Si crees que nos equivocamos, escríbenos a ${EMPRESA.correo} y revisaremos el caso.</li>
 </ul>
 
@@ -140,7 +173,8 @@ tienes una licencia), escríbenos a ${EMPRESA.correo} dentro de los 30 días con
 restauramos el short y quitamos la falta. Podemos compartir tu respuesta con quien denunció para que lo resuelvan entre
 ustedes o ante el INDECOPI.</p>
 <p><b>Faltas.</b> Cada contenido retirado, LIVE cortado o producto retirado por derechos de autor o réplicas suma una falta.
-Con una falta no puedes hacer LIVE durante 90 días. Con 3 faltas en 90 días se suspende la cuenta. Transmitir o subir
+Con una falta no puedes hacer LIVE durante 90 días. Con 3 faltas en 90 días se suspende la cuenta. Las faltas de un LIVE
+de venta son de la cuenta del titular de la tienda, aunque lo haya hecho alguien de su equipo (ver la sección 6). Transmitir o subir
 obras completas ajenas (partidos, películas, series, conciertos) puede cerrar la cuenta de inmediato.</p>
 <p><b>Denuncias falsas.</b> Denunciar a sabiendas algo que no infringe derechos, por ejemplo para perjudicar a la
 competencia, es una falta y puede generar responsabilidad legal.</p>
@@ -202,6 +236,8 @@ entrega del pedido; para retirar ganancias, el DNI y la cuenta bancaria. El tel�
 opcionales: si no los das puedes usar Ventigo igual.</p>
 <p>No usamos tu ubicación GPS ni tus contactos. La cámara y el micrófono solo se usan cuando transmites un LIVE; los videos
 los eliges tú de tu galería.</p>
+<p><b>Si miras sin cuenta:</b> no guardamos qué ves ni datos que te identifiquen. Solo quedan los registros técnicos del
+servidor (como la dirección IP), por seguridad.</p>
 
 <h2>2. Para qué los usamos</h2>
 <ul>
@@ -224,6 +260,13 @@ solo de forma automática: siempre la revisa una persona.</p>
 <p>Tu nombre de usuario, nombre, foto, biografía, enlace y el contenido que publicas en abierto son públicos, incluso para
 quien no tiene cuenta. El contenido para amigos o súper amigos solo lo ven ellos. Cuando compras, la tienda ve tu nombre, los
 datos de entrega y la captura del pago que subiste.</p>
+<p><b>Si tienes una tienda:</b> su página es pública (nombre, logo, portada, descripción, horario, formas de pago, entrega,
+política de cambios y preguntas rápidas). La dirección exacta de recojo solo la ve quien te compra. Tu perfil personal
+(nombre de usuario y foto) aparece en la tienda solo si activas «Atendida por»; tus amigos y mejores amigos nunca se
+muestran en ella. Contamos cuántas veces se tocan las preguntas rápidas y el botón de WhatsApp de tu tienda, sin guardar
+quién lo hizo, para mostrarte esas cifras.</p>
+<p>Quien ve tu contenido, tu LIVE o tus mensajes puede hacerles captura de pantalla o grabarlos con otro equipo. Nuestras
+reglas lo prohíben si el contenido no es público, pero no podemos impedirlo técnicamente: comparte pensando en eso.</p>
 
 <h2>4. Con quién los compartimos</h2>
 <p>Usamos proveedores que tratan datos por encargo nuestro, solo para prestar el servicio:</p>
@@ -240,13 +283,18 @@ otros datos de tu cuenta) solo para revisarlas.</li>
 <p><b>Transferencia internacional:</b> varios de estos proveedores guardan los datos en servidores fuera del Perú (por
 ejemplo, en Estados Unidos o la Unión Europea). Esa transferencia es necesaria para darte el servicio, se hace con
 garantías contractuales de protección y está comunicada a la Autoridad Nacional de Protección de Datos Personales.</p>
-<p>También podemos entregar datos a autoridades cuando la ley lo exija. Cuando compras, la tienda recibe tus datos de
-entrega solo para atender tu pedido.</p>
+<p>También podemos entregar datos a autoridades cuando la ley lo exija, o cuando sea necesario para proteger la vida o
+la salud de una persona en una emergencia (por ejemplo, una amenaza o un riesgo de autolesión en un LIVE). Cuando compras, la tienda recibe tus datos de
+entrega solo para atender tu pedido; los ven su titular y las personas de su equipo a quienes dio permiso de pedidos.</p>
 
 <h2>5. Cuánto tiempo los guardamos</h2>
 <ul>
 <li>Datos de tu cuenta y tu contenido: mientras tengas tu cuenta.</li>
-<li>Al eliminar tu cuenta borramos o anonimizamos tus datos de perfil y dejamos de mostrar tu contenido.</li>
+<li>Al eliminar tu cuenta, al instante borramos o anonimizamos tus datos de perfil y dejamos de mostrar tu contenido.
+Las copias de seguridad de la base de datos se reemplazan solas; tus datos desaparecen de ellas en un máximo de
+[PLAZO DE LAS COPIAS DE SEGURIDAD] días.</li>
+<li>Cuentas cerradas por faltas: conservamos el correo y el registro de las faltas para impedir que se abra otra cuenta
+con el mismo correo y para atender reclamos o denuncias.</li>
 <li>Pedidos, pagos, monedas y retiros: mientras no prescriban las obligaciones tributarias y contables (en general, hasta
 5 años).</li>
 <li>Hojas del Libro de Reclamaciones: al menos 2 años.</li>
@@ -282,7 +330,7 @@ afecte tus derechos, te avisaremos dentro de las 48 horas de conocerlo y lo comu
 Protección de Datos Personales.</p>
 
 <h2>9. Cambios</h2>
-<p>Si cambiamos esta política de forma importante, te avisaremos en la app.</p>
+<p>Si cambiamos esta política de forma importante, te avisaremos en la app antes de que el cambio entre en vigencia.</p>
 `,
   },
 
@@ -325,6 +373,8 @@ el logo de una marca sin su permiso.</li>
 <h2>En el LIVE</h2>
 <ul>
 <li>Quien transmite es responsable de lo que pasa en su LIVE y puede silenciar o expulsar a quien no respete.</li>
+<li>Si presentas el LIVE de venta de otra tienda, cumples estas mismas normas: una falta en ese LIVE es de la cuenta del
+titular de la tienda, que puede quitarte del equipo.</li>
 <li>No transmitas a otras personas sin su permiso.</li>
 <li>En un LIVE de venta, muestra el producto real y su precio real.</li>
 <li>No pongas música de otros, ni siquiera de fondo: canciones de artistas, radio o playlists. Usa música tuya, libre de
@@ -431,7 +481,8 @@ lleguen al mínimo.</li>
 </ul>
 <h2>Qué se conserva</h2>
 <p>Los registros de pedidos, pagos y monedas, sin tus datos de perfil, el tiempo que exige la normativa tributaria y
-contable, y lo necesario para atender denuncias o procesos en curso. Ver la <a href="/legal/privacidad">Política de privacidad</a>.</p>
+contable, y lo necesario para atender denuncias o procesos en curso. Las copias de seguridad se borran solas en un
+máximo de [PLAZO DE LAS COPIAS DE SEGURIDAD] días. Ver la <a href="/legal/privacidad">Política de privacidad</a>.</p>
 `,
   },
 };

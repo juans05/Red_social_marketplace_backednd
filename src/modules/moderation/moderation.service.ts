@@ -283,10 +283,12 @@ export class ModerationService {
   }
 
   // remove: cortar el LIVE o retirar el producto y sumar strike al dueño (con 1 strike no puede hacer LIVE 90 días).
+  // Como un portafolio de empresa: si el LIVE de venta lo hacía alguien del equipo, la falta es de la dueña de la tienda.
   async resolveListing(actorId: string, type: ListingType, id: string, dto: ResolveReportDto, ip: string) {
     const live = type === ReportTargetType.LIVE;
+    const session = live ? await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, store: { select: { ownerId: true } } } }) : null;
     const ownerId = live
-      ? (await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true } }))?.hostId
+      ? (session?.store?.ownerId ?? session?.hostId)
       : (await this.prisma.product.findUnique({ where: { id }, select: { store: { select: { ownerId: true } } } }))?.store.ownerId;
     if (!ownerId) throw new NotFoundException(live ? 'LIVE no encontrado' : 'Producto no encontrado');
     const suspended = await this.prisma.$transaction(async (tx) => {
@@ -303,9 +305,13 @@ export class ModerationService {
         await tx.notification.create({
           data: {
             userId: ownerId, type: NotificationType.MODERATION,
-            payload: { [live ? 'liveId' : 'productId']: id, decision: 'REJECTED', reason: dto.reason, note: dto.note, strike: true, suspended },
+            payload: { [live ? 'liveId' : 'productId']: id, decision: 'REJECTED', reason: dto.reason, note: dto.note, strike: true, suspended, team: !!session && session.hostId !== ownerId },
           },
         });
+        if (session && session.hostId !== ownerId) {
+          // Quien presentaba se entera de que cortaron su LIVE; la falta no es suya.
+          await tx.notification.create({ data: { userId: session.hostId, type: NotificationType.MODERATION, payload: { liveId: id, decision: 'REJECTED', reason: dto.reason, note: dto.note, teamLive: true } } });
+        }
       }
       await tx.auditLog.create({
         data: {
@@ -315,7 +321,7 @@ export class ModerationService {
       });
       return suspended;
     });
-    if (dto.remove && live) await this.live.end(ownerId, id, `Cortado por moderación: ${dto.note}`);
+    if (dto.remove && session) await this.live.end(session.hostId, id, `Cortado por moderación: ${dto.note}`);
     return { id, removed: dto.remove, ownerSuspended: suspended };
   }
 

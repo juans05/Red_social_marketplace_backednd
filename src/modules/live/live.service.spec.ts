@@ -184,3 +184,34 @@ describe('LiveService: yapa', () => {
     expect(b.emitted.map(([ev]) => ev)).toEqual(['settings', 'yapa']);
   });
 });
+
+describe('LiveService: LIVE de alguien del equipo', () => {
+  it('no deja empezar si le quitaron el permiso, y corta el LIVE en curso', async () => {
+    const live = { id: 'l1', hostId: 'pres', status: LiveStatus.CREATED, mode: 'COMMERCE', storeId: 's1' };
+    const p: any = { liveSession: { findFirst: async () => live, findMany: async () => [live] }, $transaction: jest.fn() };
+    const access = {
+      require: async () => { throw Object.assign(new Error('sin permiso'), { status: 403 }); },
+      access: async () => null, // ya no está en el equipo
+    };
+    const s = new LiveService(p, config({}) as any, {} as any, access as any);
+    await expect(s.start('pres', 'l1')).rejects.toMatchObject({ status: 403 });
+    expect(p.$transaction).not.toHaveBeenCalled(); // no se reservan minutos de la dueña
+    const end = jest.spyOn(s, 'end').mockResolvedValue({} as any);
+    await (s as any).endRevokedTeamLives();
+    expect(end).toHaveBeenCalledWith('pres', 'l1', expect.stringContaining('permiso'));
+  });
+});
+
+describe('LiveService: falta de la tienda', () => {
+  it('nadie del equipo hace LIVE de venta mientras la dueña tenga una falta', async () => {
+    const p: any = {
+      moderationAction: { findFirst: async ({ where }: any) => (where.targetUserId === 'duena' ? { createdAt: new Date() } : null) },
+      store: { findFirst: async () => null },
+      liveSession: { findFirst: async () => null },
+    };
+    const access = { access: async () => ({ storeId: 's1', ownerId: 'duena' }), require: async () => ({}) };
+    const s = new LiveService(p, config({}) as any, {} as any, access as any);
+    const user = { id: 'pres', emailVerifiedAt: new Date(), createdAt: new Date(0) } as any;
+    await expect(s.create(user, { title: 'Feria', mode: 'COMMERCE', storeId: 's1' } as any)).rejects.toMatchObject({ response: { code: 'STORE_LIVE_STRIKE' } });
+  });
+});

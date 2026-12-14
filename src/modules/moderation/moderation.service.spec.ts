@@ -106,6 +106,15 @@ describe('ModerationService LIVE y productos', () => {
     expect(live.end).toHaveBeenCalledWith('host', 'l1', expect.stringContaining('moderación'));
   });
 
+  it("a team member's store LIVE: the strike goes to the store owner, the presenter is only told", async () => {
+    const { writes, live, svc } = setup();
+    (svc as any).prisma.liveSession.findUnique = async () => ({ hostId: 'pres', store: { ownerId: 'duena' } });
+    await svc.resolveListing('mod', 'LIVE', 'l1', { remove: true, reason: ReportReason.COPYRIGHT, note: 'Música con derechos' }, '::1');
+    expect(writes.actions.map((x) => x.targetUserId)).toEqual(['duena']);
+    expect(writes.notifications.map((n) => [n.userId, n.payload.strike ?? false])).toEqual([['duena', true], ['pres', false]]);
+    expect(live.end).toHaveBeenCalledWith('pres', 'l1', expect.stringContaining('moderación'));
+  });
+
   it('removing a reported product archives it; dismissing leaves it alone', async () => {
     const { writes, svc } = setup();
     await svc.resolveListing('mod', 'PRODUCT', 'p1', { remove: true, reason: ReportReason.ILLEGAL_GOODS, note: 'Réplica de marca' }, '::1');
