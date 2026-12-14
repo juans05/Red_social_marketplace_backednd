@@ -13,6 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceService } from '../commerce/commerce.service';
 import { HOLD_CHOICES, MAX_ACTIVE_HOLDS, discounted, holdMinutesOf } from '../commerce/pricing';
+import { Perm, StoreAccessService, can } from '../commerce/store-access';
 import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
 import { HoldGate } from './gate';
 import { matchOption, parseHoldIntent } from './intent';
@@ -75,6 +76,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly commerce: CommerceService,
+    private readonly access: StoreAccessService,
   ) {}
 
   onModuleInit() {
@@ -151,13 +153,16 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
     let storeId: string | undefined;
     if (dto.mode === LiveMode.COMMERCE) {
-      const store = await this.prisma.store.findUnique({ where: { ownerId: user.id }, select: { id: true, status: true, verificationStatus: true } });
-      if (!store) throw new BadRequestException({ code: 'NO_STORE', message: 'Abre tu tienda para vender en vivo' });
+      // La tienda elegida (la dueña, un administrador con permiso de LIVE o quien presenta). Los minutos los pone la dueña.
+      const a = await this.access.access(user.id, dto.storeId);
+      if (!a) throw new BadRequestException({ code: 'NO_STORE', message: 'Abre tu tienda para vender en vivo' });
+      await this.access.require(user.id, a.storeId, 'LIVE', { active: false });
+      const store = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { id: true, status: true, verificationStatus: true } });
       if (store.status !== StoreStatus.ACTIVE || store.verificationStatus !== VerificationStatus.APPROVED) {
-        throw new ForbiddenException({ code: 'STORE_NOT_APPROVED', message: 'Tu tienda aún no está aprobada para vender en vivo' });
+        throw new ForbiddenException({ code: 'STORE_NOT_APPROVED', message: 'Esta tienda aún no está aprobada para vender en vivo' });
       }
-      if ((await this.creditBalance(user.id)) < MIN_CREDIT_SECONDS) {
-        throw new ForbiddenException({ code: 'NO_CREDITS', message: 'No tienes minutos para un LIVE de venta' });
+      if ((await this.creditBalance(a.ownerId)) < MIN_CREDIT_SECONDS) {
+        throw new ForbiddenException({ code: 'NO_CREDITS', message: a.ownerId === user.id ? 'No tienes minutos para un LIVE de venta' : 'La tienda no tiene minutos para un LIVE de venta. Avísale a la dueña' });
       }
       storeId = store.id;
     }
@@ -213,11 +218,13 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (l.status !== LiveStatus.CREATED) throw new ConflictException('Este LIVE ya empezó o terminó');
     await this.prisma.$transaction(async (tx) => {
       if (l.mode === LiveMode.COMMERCE) {
-        const balance = await this.creditBalance(hostId, tx);
-        if (balance < MIN_CREDIT_SECONDS) throw new ForbiddenException({ code: 'NO_CREDITS', message: 'No tienes minutos para un LIVE de venta' });
+        // Paga los minutos la dueña de la tienda, aunque transmita alguien de su equipo.
+        const payer = l.storeId ? (await tx.store.findUniqueOrThrow({ where: { id: l.storeId }, select: { ownerId: true } })).ownerId : hostId;
+        const balance = await this.creditBalance(payer, tx);
+        if (balance < MIN_CREDIT_SECONDS) throw new ForbiddenException({ code: 'NO_CREDITS', message: payer === hostId ? 'No tienes minutos para un LIVE de venta' : 'La tienda no tiene minutos para un LIVE de venta' });
         const reserved = Math.min(balance, MAX_RESERVE_SECONDS);
-        await tx.creditReservation.create({ data: { liveSessionId: id, userId: hostId, reservedSeconds: reserved } });
-        await tx.creditLedger.create({ data: { userId: hostId, type: CreditEntryType.RESERVE, secondsDelta: -reserved, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:reserve` } });
+        await tx.creditReservation.create({ data: { liveSessionId: id, userId: payer, reservedSeconds: reserved } });
+        await tx.creditLedger.create({ data: { userId: payer, type: CreditEntryType.RESERVE, secondsDelta: -reserved, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:reserve` } });
       }
       const { count } = await tx.liveSession.updateMany({ where: { id, status: LiveStatus.CREATED }, data: { status: LiveStatus.LIVE, startedAt: new Date() } });
       if (!count) throw new ConflictException('Este LIVE ya empezó');
@@ -250,8 +257,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
         await tx.creditReservation.update({ where: { id: r.id }, data: { status: CreditReservationStatus.SETTLED, consumedSeconds: used, settledAt: now } });
         await tx.creditLedger.createMany({
           data: [
-            { userId: hostId, type: CreditEntryType.RELEASE, secondsDelta: r.reservedSeconds, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:release` },
-            { userId: hostId, type: CreditEntryType.CONSUME, secondsDelta: -used, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:consume` },
+            { userId: r.userId, type: CreditEntryType.RELEASE, secondsDelta: r.reservedSeconds, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:release` },
+            { userId: r.userId, type: CreditEntryType.CONSUME, secondsDelta: -used, referenceType: 'live_session', referenceId: id, idempotencyKey: `live:${id}:consume` },
           ],
         });
       }
@@ -336,6 +343,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return {
       ...rest,
       isHost: viewerId === hostId,
+      ...(viewerId === hostId && l.store && { tools: await this.hostTools(hostId, l.store.id) }),
       viewers: this.viewers(id),
       settings: settingsOf(settings),
       // Vitrina: lo encendido, lo último primero. pinned = el primero (apps viejas y «lo quiero» sin número).
@@ -465,7 +473,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE, mode: LiveMode.COMMERCE }, select: { storeId: true, settings: true } }),
       this.prisma.product.findFirst({
         where: { id: productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
-        select: { id: true, title: true, price: true, stock: true, storeId: true, options: true, store: { select: { ownerId: true } }, variants: { select: { label: true, stock: true } } },
+        select: { id: true, title: true, price: true, stock: true, storeId: true, options: true, store: { select: { ownerId: true, members: { where: { userId, acceptedAt: { not: null } }, select: { id: true } } } }, variants: { select: { label: true, stock: true } } },
       }),
       this.prisma.hold.count({ where: { userId, status: HoldStatus.ACTIVE } }),
       this.prisma.hold.count({ where: { userId, productId, liveSessionId: id, status: HoldStatus.ACTIVE } }),
@@ -473,7 +481,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     ]);
     if (!l || !p || p.storeId !== l.storeId) return { status: 'NOT_FOUND' }; // solo productos de la tienda de este LIVE al aire
     const product = { id: p.id, title: p.title };
-    if (p.store.ownerId === userId) return { status: 'OWN', product };
+    if (p.store.ownerId === userId || p.store.members.length) return { status: 'OWN', product }; // la dueña y su equipo
     if (mine) return { status: 'ALREADY', product }; // 1 unidad del mismo producto por persona al comentar
     if (active >= MAX_ACTIVE_HOLDS) return { status: 'LIMIT', product };
     const stockOf = (label: string) => (p.variants.length ? p.variants.find((v) => v.label === label)?.stock ?? 0 : p.stock);
@@ -514,6 +522,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   async updateSettings(hostId: string, id: string, dto: LiveSettingsDto) {
     const l = await this.hostLive(hostId, id);
+    if (l.storeId && (dto.yapaGoal !== undefined || dto.yapaPrize !== undefined)) await this.access.require(hostId, l.storeId, 'YAPA', { active: false });
     const settings = { ...settingsOf(l.settings), ...dto };
     if (settings.yapaGoal > 0 && !settings.yapaPrize) throw new BadRequestException('Escribe cuál es la yapa');
     if (blockedComment(settings.yapaPrize)) throw new BadRequestException(BLOCKED_COMMENT_MESSAGE);
@@ -553,11 +562,20 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return { ok: true };
   }
 
-  private async liveCommerce(hostId: string, id: string) {
+  // Cada herramienta se revisa en el momento: si la dueña quita un permiso en pleno LIVE, deja de funcionar.
+  private async liveCommerce(hostId: string, id: string, perm: Perm) {
     const l = await this.hostLive(hostId, id);
     if (l.status !== LiveStatus.LIVE) throw new ConflictException('El LIVE no está al aire');
     if (l.mode !== LiveMode.COMMERCE || !l.storeId) throw new BadRequestException('Disponible solo en LIVEs de venta');
-    return { ...l, storeId: l.storeId };
+    const access = await this.access.require(hostId, l.storeId, perm);
+    return { ...l, storeId: l.storeId, access };
+  }
+
+  /** Qué herramientas ve quien transmite (la app oculta las demás). */
+  private async hostTools(hostId: string, storeId: string) {
+    const a = await this.access.access(hostId, storeId);
+    if (!a) return null;
+    return { showcase: can(a, 'SHOWCASE'), offers: can(a, 'OFFERS'), trivia: can(a, 'TRIVIA'), yapa: can(a, 'YAPA'), maxOfferPercent: Math.min(a.maxOfferPercent, 70), maxPrizePercent: Math.min(a.maxPrizePercent, 50) };
   }
 
   private async storeProduct(storeId: string, productId: string) {
@@ -568,8 +586,12 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   // Vitrina: encender un producto lo pone primero sin apagar los demás. Pasado el tope se apaga el más antiguo.
   async pin(hostId: string, id: string, productId: string) {
-    const l = await this.liveCommerce(hostId, id);
-    await this.storeProduct(l.storeId, productId);
+    const l = await this.liveCommerce(hostId, id, 'SHOWCASE');
+    return this.pinProduct(id, l.storeId, productId);
+  }
+
+  private async pinProduct(id: string, storeId: string, productId: string) {
+    await this.storeProduct(storeId, productId);
     await this.prisma.liveProduct.upsert({
       where: { liveSessionId_productId: { liveSessionId: id, productId } },
       create: { liveSessionId: id, productId, pinnedAt: new Date() },
@@ -577,11 +599,11 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     });
     const old = await this.prisma.liveProduct.findMany({ where: { liveSessionId: id, pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, skip: MAX_SHOWCASE, select: { productId: true } });
     if (old.length) await this.prisma.liveProduct.updateMany({ where: { liveSessionId: id, productId: { in: old.map((o) => o.productId) } }, data: { pinnedAt: null } });
-    return this.emitShowcase(id, l.storeId);
+    return this.emitShowcase(id, storeId);
   }
 
   async unpin(hostId: string, id: string, productId: string) {
-    const l = await this.liveCommerce(hostId, id);
+    const l = await this.liveCommerce(hostId, id, 'SHOWCASE');
     await this.prisma.liveProduct.updateMany({ where: { liveSessionId: id, productId }, data: { pinnedAt: null } });
     return this.emitShowcase(id, l.storeId);
   }
@@ -599,7 +621,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   // Oferta relámpago: una a la vez. El producto pasa a pantalla y el descuento vale para lo que se separe en ese tiempo.
   async offer(hostId: string, id: string, dto: OfferDto) {
-    const l = await this.liveCommerce(hostId, id);
+    const l = await this.liveCommerce(hostId, id, 'OFFERS');
+    if (dto.percent > l.access.maxOfferPercent) throw new ForbiddenException(`Tu descuento máximo es ${l.access.maxOfferPercent} %`);
     const product = await this.storeProduct(l.storeId, dto.productId);
     if (dto.units > product.stock) throw new BadRequestException(`Solo tienes ${product.stock} en stock`);
     const now = new Date();
@@ -608,13 +631,13 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       data: { liveSessionId: id, productId: product.id, percent: dto.percent, units: dto.units, unitsLeft: dto.units, endsAt: new Date(now.getTime() + dto.minutes * 60_000) },
       select: { id: true, percent: true, units: true, unitsLeft: true, endsAt: true, product: { select: PRODUCT_CARD } },
     });
-    await this.pin(hostId, id, product.id);
+    await this.pinProduct(id, l.storeId, product.id);
     this.emit(id, 'offer', offerView(offer));
     return offerView(offer);
   }
 
   async endOffer(hostId: string, id: string) {
-    await this.hostLive(hostId, id);
+    await this.liveCommerce(hostId, id, 'OFFERS');
     await this.prisma.liveOffer.updateMany({ where: { liveSessionId: id, endsAt: { gt: new Date() } }, data: { endsAt: new Date() } });
     this.emit(id, 'offer', null);
     return { ok: true };
@@ -622,7 +645,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   // Trivia: la respuesta correcta no sale del servidor hasta que termina el tiempo.
   async startGame(hostId: string, id: string, dto: GameDto) {
-    await this.liveCommerce(hostId, id);
+    const { access } = await this.liveCommerce(hostId, id, 'TRIVIA');
+    if (dto.prizePercent > access.maxPrizePercent) throw new ForbiddenException(`Tu premio máximo es ${access.maxPrizePercent} %`);
     if (dto.correctIndex >= dto.options.length) throw new BadRequestException('La respuesta correcta debe ser una de las opciones');
     if (await this.prisma.liveGame.findFirst({ where: { liveSessionId: id, resolvedAt: null }, select: { id: true } })) {
       throw new ConflictException('Ya hay una pregunta en curso');

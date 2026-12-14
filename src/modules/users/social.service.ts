@@ -18,7 +18,8 @@ export class SocialService {
       },
       select: {
         id: true, username: true, displayName: true, bio: true, website: true, avatarUrl: true, createdAt: true,
-        store: { select: { slug: true, name: true, whatsappNumber: true, status: true } },
+        // Con varias tiendas, el perfil muestra la primera que abrió.
+        stores: { where: { status: StoreStatus.ACTIVE }, orderBy: { createdAt: 'asc' }, take: 1, select: { slug: true, name: true, whatsappNumber: true } },
         _count: { select: { followers: true, following: true } },
       },
     });
@@ -30,9 +31,9 @@ export class SocialService {
       viewerId ? this.prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: viewerId, blockedId: u.id } } }) : null,
       viewerId ? this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: viewerId, friendId: u.id } } }) : null,
     ]);
-    const { _count, store, ...rest } = u;
+    const { _count, stores, ...rest } = u;
     return {
-      ...rest, store: store?.status === StoreStatus.ACTIVE ? { slug: store.slug, name: store.name, whatsappNumber: store.whatsappNumber } : null, followers: _count.followers, following: _count.following, videos,
+      ...rest, store: stores[0] ?? null, followers: _count.followers, following: _count.following, videos,
       isMe: viewerId === u.id, isFollowing: !!follow, followsMe: !!followsMe, isFriend: !!follow && !!followsMe,
       isCloseFriend: !!close, blockedAs: block?.kind ?? null,
     };

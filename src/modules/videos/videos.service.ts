@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, ProductStatus, VerificationStatus, VideoStatus, Visibility } from '@prisma/client';
+import { Prisma, ProductStatus, StoreRole, StoreStatus, VerificationStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
@@ -55,10 +55,13 @@ export class VideosService {
     if (dto.categoryId && !(await this.prisma.category.findFirst({ where: { id: dto.categoryId, isActive: true } }))) {
       throw new BadRequestException('Categoría inválida');
     }
-    // Solo productos a la venta de la tienda propia.
+    // Solo productos a la venta de tiendas donde esta persona vende: las suyas y donde presenta o administra con permiso de LIVE.
     const productIds = [...new Set(dto.productIds ?? [])];
     if (productIds.length) {
-      const own = await this.prisma.product.count({ where: { id: { in: productIds }, status: ProductStatus.ACTIVE, store: { ownerId: user.id } } });
+      const sells = { userId: user.id, acceptedAt: { not: null }, OR: [{ role: StoreRole.PRESENTER }, { permissions: { has: 'LIVE' } }] };
+      const own = await this.prisma.product.count({
+        where: { id: { in: productIds }, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE, OR: [{ ownerId: user.id }, { members: { some: sells } }] } },
+      });
       if (own !== productIds.length) throw new BadRequestException('Solo puedes etiquetar productos activos de tu tienda');
     }
     const [video, cover] = await Promise.all([

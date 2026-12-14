@@ -3,6 +3,8 @@ import { levelOf } from '../communities/communities.service';
 import { CommerceService } from './commerce.service';
 import { buildVariants, discounted, orderTotals } from './pricing';
 
+const access = { isTeam: async (u: string) => u === 'seller', orderPeople: async () => ['seller'], require: async () => ({ storeId: 's1' }), access: async () => ({ storeId: 's1', ownerId: 'u1', role: 'OWNER', perms: [], maxOfferPercent: 100, maxPrizePercent: 100 }) } as any;
+
 describe('pricing', () => {
   it('rounds discounts to the cent and only applies the coupon to items not already on a flash offer', () => {
     expect(discounted('89.90', 20).toString()).toBe('71.92');
@@ -50,7 +52,7 @@ describe('CommerceService.hold', () => {
       },
     };
     const prisma = { $transaction: (fn: any) => fn(tx) };
-    return { created, svc: new CommerceService(prisma as any, {} as any) };
+    return { created, svc: new CommerceService(prisma as any, {} as any, access) };
   }
 
   it('decrements stock and refuses when sold out', async () => {
@@ -103,7 +105,7 @@ describe('CommerceService.sweep', () => {
       order: { findMany: async () => [] },
       $transaction: (fn: any) => fn(tx),
     };
-    const svc = new CommerceService(prisma as any, {} as any);
+    const svc = new CommerceService(prisma as any, {} as any, access);
     await Promise.all([svc.sweep(), svc.sweep()]);
     expect(increments).toHaveLength(1);
   });
@@ -121,7 +123,7 @@ describe('CommerceService.adminStores', () => {
       creditLedger: { groupBy: async () => [{ userId: 'u1', _sum: { secondsDelta: 7200 } }] },
     };
     const cloudinary = { privateImageUrl: (id: string) => `signed:${id}` };
-    const svc = new CommerceService(prisma as any, cloudinary as any);
+    const svc = new CommerceService(prisma as any, cloudinary as any, access);
     const r = await svc.adminStores();
     expect(r.map((s) => [s.id, s.balanceSeconds])).toEqual([['s1', 7200], ['s2', 0]]);
     expect(r[0]).toMatchObject({ documents: { selfie: true, businessPhotos: 1 } });
@@ -132,7 +134,7 @@ describe('CommerceService.adminStores', () => {
 
   it('cannot approve a store that has not sent its documents', async () => {
     const tx = { store: { findUniqueOrThrow: async () => ({ verificationStatus: 'PENDING', selfieDocId: null, businessPhotoIds: [] }) } };
-    const svc = new CommerceService({ $transaction: (f: any) => f(tx) } as any, {} as any);
+    const svc = new CommerceService({ $transaction: (f: any) => f(tx) } as any, {} as any, access);
     await expect(svc.setVerification('admin', 's1', 'APPROVED' as any, 'ok', '1.1.1.1')).rejects.toMatchObject({ response: { code: 'STORE_DOCUMENTS_MISSING' } });
   });
 });

@@ -12,8 +12,10 @@ describe('UsersService.deleteMe', () => {
       liveSession: { count: async () => lives },
       userSession: { updateMany: (a: any) => a },
       pushToken: { deleteMany: (a: any) => a },
-      store: { updateMany: (a: any) => a, findUnique: async () => ({ selfieDocId: 'kyc/selfie', businessPhotoIds: ['kyc/local'] }) },
+      store: { updateMany: (a: any) => a, findMany: async () => [{ selfieDocId: 'kyc/selfie', businessPhotoIds: ['kyc/local'] }] },
       community: { updateMany: (a: any) => a },
+      storeMember: { deleteMany: (a: any) => a },
+      $executeRaw: () => 'reasignar presentadores',
       $transaction: jest.fn(async (ops: any[]) => ops),
     };
     const cloudinary = { destroy: jest.fn() };

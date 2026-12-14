@@ -17,6 +17,8 @@ export class CreateLiveDto {
   // Opcional para no romper versiones viejas de la app; las que muestran el aviso lo envían.
   @ApiProperty({ required: false, description: 'Quien transmite vio el aviso de normas (sin música ajena) antes de empezar' })
   @IsOptional() @Equals(true) rulesAccepted?: boolean;
+  @ApiProperty({ required: false, description: 'LIVE de venta: con qué tienda (la propia o una donde presenta). Sin él, la primera propia' })
+  @IsOptional() @IsString() @MaxLength(40) storeId?: string;
 }
 
 export class LiveQuery {

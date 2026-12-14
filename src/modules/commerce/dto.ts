@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, VerificationStatus } from '@prisma/client';
+import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, StoreRole, VerificationStatus } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
@@ -202,4 +202,18 @@ export class StoreDocumentsDto {
 export class VerificationDto {
   @IsIn(Object.values(VerificationStatus)) status: VerificationStatus;
   @IsString() @Length(3, 300) reason: string;
+}
+
+// Equipo de la tienda. Los permisos posibles dependen del rol (ver store-access.ts).
+export class MemberDto {
+  @ApiProperty({ enum: StoreRole }) @IsIn(Object.values(StoreRole)) role: StoreRole;
+  @IsArray() @ArrayMaxSize(12) @IsString({ each: true }) @MaxLength(20, { each: true }) permissions: string[];
+  @ApiPropertyOptional({ description: 'Presentador: tope de descuento de la oferta relámpago' })
+  @IsOptional() @IsInt() @Min(5) @Max(70) maxOfferPercent?: number | null;
+  @ApiPropertyOptional({ description: 'Presentador: tope del premio de la trivia' })
+  @IsOptional() @IsInt() @Min(5) @Max(50) maxPrizePercent?: number | null;
+}
+
+export class InviteMemberDto extends MemberDto {
+  @IsString() @Length(2, 31) username: string;
 }

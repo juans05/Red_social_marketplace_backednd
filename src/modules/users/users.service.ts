@@ -73,7 +73,7 @@ export class UsersService {
     // Retiro final: si registró su cuenta bancaria, se le pagan todos sus puntos aunque no lleguen al mínimo.
     await this.payouts.closeAccount(id);
     const now = new Date();
-    const docs = await this.prisma.store.findUnique({ where: { ownerId: id }, select: { selfieDocId: true, businessPhotoIds: true } });
+    const stores = await this.prisma.store.findMany({ where: { ownerId: id }, select: { selfieDocId: true, businessPhotoIds: true } });
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id },
@@ -89,8 +89,11 @@ export class UsersService {
       // La selfie con DNI y las fotos de verificación se borran: ya no hacen falta y son lo más sensible que guardamos.
       this.prisma.store.updateMany({ where: { ownerId: id }, data: { status: StoreStatus.CLOSED, selfieDocId: null, businessPhotoIds: [] } }),
       this.prisma.community.updateMany({ where: { ownerId: id, deletedAt: null }, data: { deletedAt: now } }),
+      this.prisma.storeMember.deleteMany({ where: { userId: id } }), // deja de ayudar en tiendas de otras personas
+      // Quienes hacen LIVE que esta persona configuraba pasan a la dueña de cada tienda.
+      this.prisma.$executeRaw`UPDATE "store_members" m SET "configuredById" = s."ownerId" FROM "stores" s WHERE m."storeId" = s."id" AND m."configuredById" = ${id}`,
     ]);
-    for (const doc of [docs?.selfieDocId, ...(docs?.businessPhotoIds ?? [])]) if (doc) void this.cloudinary.destroy('image', doc, 'authenticated');
+    for (const doc of stores.flatMap((s) => [s.selfieDocId, ...s.businessPhotoIds])) if (doc) void this.cloudinary.destroy('image', doc, 'authenticated');
   }
 
   async setRoles(actorId: string, id: string, dto: SetRolesDto, ip: string) {

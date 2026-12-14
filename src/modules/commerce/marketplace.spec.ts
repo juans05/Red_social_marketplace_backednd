@@ -2,6 +2,8 @@ import { DeliveryMethod, OrderStatus } from '@prisma/client';
 import { CommerceService } from './commerce.service';
 import { canAdvance, deliveryCharge } from './pricing';
 
+const access = { isTeam: async (u: string) => u === 'seller', orderPeople: async () => ['seller'], require: async () => ({ storeId: 's1' }), access: async () => ({ storeId: 's1', ownerId: 'u1', role: 'OWNER', perms: [], maxOfferPercent: 100, maxPrizePercent: 100 }) } as any;
+
 describe('deliveryCharge', () => {
   const store = { pickupAddress: 'Av. Larco 123, Miraflores', deliveryFee: '10', shippingFee: null };
 
@@ -37,7 +39,7 @@ describe('CommerceService.review', () => {
       orderItem: { findFirst: async (a: any) => (found && a.where.order.status === OrderStatus.FULFILLED ? { id: 'i1', productId: 'p1', order: { storeId: 's1' } } : null) },
       review: { create: async (a: any) => (created.push(a.data), a.data) },
     };
-    return { created, svc: new CommerceService(prisma, {} as any) };
+    return { created, svc: new CommerceService(prisma, {} as any, access) };
   }
 
   it('lets the buyer of a delivered order review the product', async () => {

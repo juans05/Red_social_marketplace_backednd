@@ -5,6 +5,7 @@
 //   DATABASE_URL=postgresql://postgres:test@localhost:55432/lq npx prisma migrate deploy
 //   TEST_DATABASE_URL=postgresql://postgres:test@localhost:55432/lq TEST_REDIS_URL=redis://localhost:56379 npx jest comment-hold
 import { HoldStatus, LiveMode, LiveStatus, PrismaClient, ProductStatus, StoreStatus } from '@prisma/client';
+import { StoreAccessService } from '../commerce/store-access';
 import { CommerceService } from '../commerce/commerce.service';
 import { LiveService } from './live.service';
 
@@ -35,7 +36,8 @@ run('«Comenta y es tuyo» con 20 personas a la vez', () => {
     liveId = (await prisma.liveSession.create({ data: { hostId: host.id, mode: LiveMode.COMMERCE, title: 'Prueba', status: LiveStatus.LIVE, storeId: store.id } })).id;
     (globalThis as { storeId?: string }).storeId = store.id;
     const config = { get: (k: string) => (k === 'REDIS_URL' ? process.env.TEST_REDIS_URL : undefined) };
-    live = new LiveService(prisma as never, config as never, new CommerceService(prisma as never, {} as never));
+    const access = new StoreAccessService(prisma as never);
+    live = new LiveService(prisma as never, config as never, new CommerceService(prisma as never, {} as never, access), access);
     live.onModuleInit();
   });
 

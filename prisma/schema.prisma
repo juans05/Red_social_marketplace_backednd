@@ -72,7 +72,9 @@ model User {
   blockedBy          Block[]              @relation("Blocked")
   videos             Video[]
   lives              LiveSession[]
-  store              Store?
+  stores             Store[]
+  storeMemberships   StoreMember[]        @relation("StoreMemberUser")
+  storeMembersSet    StoreMember[]        @relation("StoreMemberConfiguredBy")
   cartItems          CartItem[]
   orders             Order[]
   reviews            Review[]
@@ -450,7 +452,7 @@ enum VerificationStatus {
 // Métodos externos (sección 3.3): solo datos de contacto, nunca credenciales bancarias.
 model Store {
   id                  String             @id @default(cuid())
-  ownerId             String             @unique // MVP: una tienda por vendedor
+  ownerId             String // dueña: una persona puede tener varias empresas (tiendas)
   owner               User               @relation(fields: [ownerId], references: [id])
   name                String
   slug                String             @unique
@@ -488,8 +490,37 @@ model Store {
   coupons  Coupon[]
   reviews  Review[]
   taps     StoreTap[]
+  members  StoreMember[]
 
+  @@index([ownerId])
   @@map("stores")
+}
+
+enum StoreRole {
+  ADMIN // toda la empresa: lo configura la dueña
+  PRESENTER // hace los LIVE: lo configura la dueña o un administrador con permiso TEAM_LIVE
+}
+
+// Equipo de una tienda. La dueña no está aquí (es Store.ownerId). Nadie da un permiso que no tiene; ver store-access.ts.
+model StoreMember {
+  id              String    @id @default(cuid())
+  storeId         String
+  userId          String
+  role            StoreRole
+  permissions     String[]  @default([])
+  maxOfferPercent Int? // presentador: tope de la oferta relámpago
+  maxPrizePercent Int? // presentador: tope del premio de la trivia
+  configuredById  String // quién lo configura: la dueña o un administrador
+  acceptedAt      DateTime? // null = invitación pendiente
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  store           Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user            User      @relation("StoreMemberUser", fields: [userId], references: [id], onDelete: Cascade)
+  configuredBy    User      @relation("StoreMemberConfiguredBy", fields: [configuredById], references: [id])
+
+  @@unique([storeId, userId])
+  @@index([userId])
+  @@map("store_members")
 }
 
 enum ProductStatus {

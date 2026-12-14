@@ -16,6 +16,7 @@ function setup({ profile = null as unknown, featured = [] as string[], sales = 0
     store: {
       findFirst: async () => store,
       findUnique: async () => store,
+      findUniqueOrThrow: async () => store,
       update: async (a: any) => (calls.update.push(a.data), { ...store, ...a.data }),
     },
     product: {
@@ -37,19 +38,21 @@ function setup({ profile = null as unknown, featured = [] as string[], sales = 0
     imageUrl: (r: any, t: string) => `https://res.cloudinary.com/c/image/upload/${t},f_auto,q_auto/v${r.version}/${r.public_id}`,
     destroy: async (...a: any[]) => calls.destroy.push(a),
   };
-  return { calls, svc: new CommerceService(prisma as any, cloudinary as any) };
+  return { calls, svc: new CommerceService(prisma as any, cloudinary as any, access) };
 }
+
+const access = { isTeam: async (u: string) => u === 'seller', orderPeople: async () => ['seller'], require: async () => ({ storeId: 's1' }), access: async () => ({ storeId: 's1', ownerId: 'u1', role: 'OWNER', perms: [], maxOfferPercent: 100, maxPrizePercent: 100 }) } as any;
 
 describe('Tienda: apariencia', () => {
   it('rejects a featured product that is not from the store', async () => {
     const { svc } = setup();
-    await expect(svc.saveAppearance('u1', { featuredProductIds: ['p1', 'ajeno'] })).rejects.toThrow('Ese producto no es de tu tienda');
+    await expect(svc.saveAppearance('u1', undefined, { featuredProductIds: ['p1', 'ajeno'] })).rejects.toThrow('Ese producto no es de tu tienda');
   });
 
   it('saves the readable color, the cover url and deletes the replaced logo', async () => {
     const { svc, calls } = setup();
-    (svc as any).prisma.store.findUnique = async () => ({ id: 's1', logoUrl: 'https://res.cloudinary.com/c/image/upload/c_fill,w_400,h_400,f_auto,q_auto/v3/liveza/dev/avatar/u1/viejo', coverUrl: null, businessPhotoIds: [] });
-    await svc.saveAppearance('u1', { themeColor: '#ffd23f', coverPublicId: 'liveza/dev/cover/u1/nuevo', logoPublicId: null });
+    (svc as any).prisma.store.findUniqueOrThrow = async () => ({ id: 's1', logoUrl: 'https://res.cloudinary.com/c/image/upload/c_fill,w_400,h_400,f_auto,q_auto/v3/liveza/dev/avatar/u1/viejo', coverUrl: null, businessPhotoIds: [] });
+    await svc.saveAppearance('u1', undefined, { themeColor: '#ffd23f', coverPublicId: 'liveza/dev/cover/u1/nuevo', logoPublicId: null });
     expect(calls.update[0].themeColor).not.toBe('#FFD23F');
     expect(calls.update[0].coverUrl).toContain('c_fill,w_1200,h_675');
     expect(calls.update[0].logoUrl).toBeNull();
@@ -61,8 +64,8 @@ describe('Tienda: información', () => {
   const body = { show: { badges: true, live: true, featured: true, faq: true, hours: true, followers: true, owner: false }, faqOff: [], faqs: [], tabs: { order: [], hidden: [] } };
   it('rejects a phone in the returns text and saves a valid profile', async () => {
     const { svc, calls } = setup();
-    await expect(svc.saveProfile('u1', { ...body, returns: 'yapéame al 987654321' } as any)).rejects.toThrow('teléfonos');
-    await svc.saveProfile('u1', { ...body, returns: 'Cambio 7 días' } as any);
+    await expect(svc.saveProfile('u1', undefined, { ...body, returns: 'yapéame al 987654321' } as any)).rejects.toThrow('teléfonos');
+    await svc.saveProfile('u1', undefined, { ...body, returns: 'Cambio 7 días' } as any);
     expect(calls.update[0].profile.returns).toBe('Cambio 7 días');
   });
 });

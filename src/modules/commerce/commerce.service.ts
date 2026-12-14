@@ -7,6 +7,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { AppearanceDto, CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, StoreProfileDto, UpdateProductDto } from './dto';
+import { MAX_OWN_STORES, StoreAccessService } from './store-access';
 import { median, orderCollections, profileError, profileOf, readableColor, storeFaqs } from './store-page';
 import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, holdMinutesOf, orderTotals } from './pricing';
 
@@ -48,7 +49,7 @@ const ORDER_SELECT = {
 export class CommerceService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(CommerceService.name);
   private timer?: NodeJS.Timeout;
-  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService) {}
+  constructor(private readonly prisma: PrismaService, private readonly cloudinary: CloudinaryService, private readonly access: StoreAccessService) {}
 
   // ponytail: barrido en memoria cada minuto en cada instancia. Es seguro con varias réplicas porque cada
   // devolución de stock va condicionada al estado (updateMany ... where status). Pasar a una cola si el volumen crece.
@@ -69,21 +70,29 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- Tienda ----------
 
-  async myStore(userId: string) {
+  // La tienda elegida en la app (storeId) o la primera propia. Trae qué puede hacer esta persona en ella.
+  async myStore(userId: string, storeId?: string) {
+    const a = await this.access.access(userId, storeId);
+    if (!a) return null;
     const s = await this.prisma.store.findUnique({
-      where: { ownerId: userId },
+      where: { id: a.storeId },
       select: { ...STORE_PUBLIC, ...DELIVERY, ...PAGE, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true },
     });
     if (!s) return null;
     // Los documentos son privados: a la tienda solo se le dice qué envió, no se le devuelven los archivos.
     const { selfieDocId, businessPhotoIds, ...rest } = s;
-    return { ...rest, profile: profileOf(s.profile), documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length }, taps7d: await this.taps7d(s.id) };
+    return {
+      ...rest, profile: profileOf(s.profile), documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length }, taps7d: await this.taps7d(s.id),
+      access: { role: a.role, permissions: a.perms, maxOfferPercent: a.maxOfferPercent, maxPrizePercent: a.maxPrizePercent },
+    };
   }
 
   // La tienda envía (o corrige) sus documentos y vuelve a la cola de verificación.
-  async submitDocuments(user: AuthUser, dto: StoreDocumentsDto) {
-    const store = await this.prisma.store.findUnique({ where: { ownerId: user.id }, select: { id: true, verificationStatus: true } });
-    if (!store) throw new NotFoundException('Primero abre tu tienda');
+  async submitDocuments(user: AuthUser, storeId: string | undefined, dto: StoreDocumentsDto) {
+    const a = await this.access.access(user.id, storeId);
+    if (!a) throw new NotFoundException('Primero abre tu tienda');
+    if (a.role !== 'OWNER') throw new ForbiddenException('Solo la dueña envía los documentos de verificación');
+    const store = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { id: true, verificationStatus: true } });
     const ids = [...new Set([dto.selfiePublicId, ...dto.businessPhotoIds])];
     await Promise.all(ids.map((id) => this.cloudinary.verifyUpload(user.id, 'kyc', id)));
     const before = await this.prisma.store.findUniqueOrThrow({ where: { id: store.id }, select: { selfieDocId: true, businessPhotoIds: true } });
@@ -99,17 +108,31 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     });
     // Los documentos reemplazados no se guardan: menos copias de un DNI, menos riesgo.
     for (const old of [before.selfieDocId, ...before.businessPhotoIds]) if (old && !ids.includes(old)) void this.cloudinary.destroy('image', old, 'authenticated');
-    return this.myStore(user.id);
+    return this.myStore(user.id, store.id);
   }
 
   // Abrir tienda convierte la cuenta en vendedora. La verificación (para vender en LIVE) la aprueba el equipo.
-  async saveStore(user: AuthUser, dto: StoreDto) {
+  // Editar la tienda elegida: la dueña o un administrador; Yape y Plin, solo con permiso de cobros.
+  // Sin ninguna tienda, abre la primera (así funcionan las versiones de la app que no eligen tienda).
+  async saveStore(user: AuthUser, storeId: string | undefined, dto: StoreDto) {
+    const a = await this.access.access(user.id, storeId);
+    if (!a) return this.createStore(user, dto);
+    if (a.role === 'PRESENTER') throw new ForbiddenException('No puedes editar esta tienda');
+    const current = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { yapeNumber: true, plinNumber: true } });
+    const paysChange = (dto.yapeNumber ?? null) !== current.yapeNumber || (dto.plinNumber ?? null) !== current.plinNumber;
+    if (paysChange) await this.access.require(user.id, a.storeId, 'PAYMENTS', { active: false });
+    return this.prisma.store.update({ where: { id: a.storeId }, data: dto, select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true } });
+  }
+
+  // Abrir otra empresa: hasta MAX_OWN_STORES por persona. La cuenta pasa a vendedora.
+  async createStore(user: AuthUser, dto: StoreDto) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para abrir tu tienda' });
+    if ((await this.prisma.store.count({ where: { ownerId: user.id, status: { not: StoreStatus.CLOSED } } })) >= MAX_OWN_STORES) {
+      throw new BadRequestException({ code: 'STORE_LIMIT', message: `Puedes tener hasta ${MAX_OWN_STORES} tiendas` });
+    }
     return this.prisma.$transaction(async (tx) => {
-      const store = await tx.store.upsert({
-        where: { ownerId: user.id },
-        create: { ...dto, ownerId: user.id, slug: `${slugify(dto.name)}-${randomBytes(3).toString('hex')}` },
-        update: dto,
+      const store = await tx.store.create({
+        data: { ...dto, ownerId: user.id, slug: `${slugify(dto.name)}-${randomBytes(3).toString('hex')}` },
         select: { ...STORE_PUBLIC, ...DELIVERY, yapeNumber: true, plinNumber: true, status: true },
       });
       if (!user.roles.includes(UserRole.SELLER)) await tx.user.update({ where: { id: user.id }, data: { roles: { push: UserRole.SELLER } } });
@@ -170,9 +193,9 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async saveAppearance(userId: string, dto: AppearanceDto) {
-    const store = await this.prisma.store.findUnique({ where: { ownerId: userId }, select: { id: true, logoUrl: true, coverUrl: true } });
-    if (!store) throw new NotFoundException('Primero abre tu tienda');
+  async saveAppearance(userId: string, storeId: string | undefined, dto: AppearanceDto) {
+    const a = await this.access.require(userId, storeId, 'PRODUCTS', { active: false });
+    const store = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { id: true, logoUrl: true, coverUrl: true } });
     if (dto.featuredProductIds?.length) {
       const own = await this.prisma.product.findMany({ where: { id: { in: dto.featuredProductIds }, storeId: store.id }, select: { id: true } });
       if (own.length !== dto.featuredProductIds.length) throw new BadRequestException('Ese producto no es de tu tienda');
@@ -194,17 +217,17 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const old = now !== undefined && now !== before ? publicIdOf(before) : null;
       if (old) void this.cloudinary.destroy('image', old);
     }
-    return this.myStore(userId);
+    return this.myStore(userId, store.id);
   }
 
-  async saveProfile(userId: string, dto: StoreProfileDto) {
-    const store = await this.prisma.store.findUnique({ where: { ownerId: userId }, select: { id: true } });
-    if (!store) throw new NotFoundException('Primero abre tu tienda');
+  async saveProfile(userId: string, storeId: string | undefined, dto: StoreProfileDto) {
+    const { storeId: id } = await this.access.require(userId, storeId, 'PRODUCTS', { active: false });
+    const store = { id };
     const p = profileOf(dto);
     const error = profileError(p);
     if (error) throw new BadRequestException(error);
     await this.prisma.store.update({ where: { id: store.id }, data: { profile: p } });
-    return this.myStore(userId);
+    return this.myStore(userId, store.id);
   }
 
   // Un toque en una pregunta rápida o en WhatsApp, sumado al día de Lima. Una tienda que no existe se ignora.
@@ -333,12 +356,6 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- Productos ----------
 
-  private async ownStoreId(userId: string) {
-    const s = await this.prisma.store.findUnique({ where: { ownerId: userId }, select: { id: true, status: true } });
-    if (!s) throw new BadRequestException({ code: 'NO_STORE', message: 'Primero abre tu tienda' });
-    if (s.status !== StoreStatus.ACTIVE) throw new ForbiddenException('Tu tienda está suspendida');
-    return s.id;
-  }
 
   // Fotos en orden: una URL se conserva solo si ya es de este producto; un public_id se verifica en Cloudinary.
   private async photos(userId: string, photos?: string[], current: string[] = []) {
@@ -350,8 +367,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     }));
   }
 
-  async createProduct(userId: string, dto: ProductDto) {
-    const storeId = await this.ownStoreId(userId);
+  async createProduct(userId: string, store: string | undefined, dto: ProductDto) {
+    const { storeId } = await this.access.require(userId, store, 'PRODUCTS');
     const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
     const v = buildVariants(variantGroups, variants);
     return this.prisma.product.create({
@@ -366,8 +383,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   // variantGroups reemplaza todas las combinaciones (el stock que se envía es el disponible ahora); [] las quita.
-  async updateProduct(userId: string, id: string, dto: UpdateProductDto) {
-    const storeId = await this.ownStoreId(userId);
+  async updateProduct(userId: string, store: string | undefined, id: string, dto: UpdateProductDto) {
+    const { storeId } = await this.access.require(userId, store, 'PRODUCTS');
     const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
     const current = await this.prisma.product.findFirst({ where: { id, storeId }, select: { images: true } });
     if (!current) throw new NotFoundException('Producto no encontrado');
@@ -388,8 +405,11 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async myProducts(userId: string) {
-    const storeId = await this.ownStoreId(userId);
+  // Lo ve todo el equipo (quien hace el LIVE elige de aquí qué mostrar).
+  async myProducts(userId: string, store?: string) {
+    const a = await this.access.access(userId, store);
+    if (!a) throw new BadRequestException({ code: 'NO_STORE', message: 'Primero abre tu tienda' });
+    const { storeId } = a;
     return this.prisma.product.findMany({ where: { storeId, status: { not: ProductStatus.ARCHIVED } }, orderBy: { createdAt: 'desc' }, select: PRODUCT_SELECT });
   }
 
@@ -410,10 +430,10 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.$transaction(async (tx) => {
       const p = await tx.product.findFirst({
         where: { id: dto.productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
-        select: { id: true, price: true, storeId: true, options: true, store: { select: { ownerId: true } }, _count: { select: { variants: true } } },
+        select: { id: true, price: true, storeId: true, options: true, _count: { select: { variants: true } } },
       });
       if (!p) throw new NotFoundException('Producto no disponible');
-      if (p.store.ownerId === userId) throw new BadRequestException('No puedes separar productos de tu propia tienda');
+      if (await this.access.isTeam(userId, p.storeId)) throw new BadRequestException('No puedes separar productos de tu propia tienda');
       if (p.options.length && !p.options.includes(dto.option ?? '')) throw new BadRequestException({ code: 'OPTION_REQUIRED', message: 'Elige una opción' });
       const active = await tx.hold.count({ where: { userId, status: HoldStatus.ACTIVE } });
       if (active >= MAX_ACTIVE_HOLDS) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
@@ -576,13 +596,13 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       if (same) return same;
       throw e;
     }).then((o) => this.prisma.order.findUniqueOrThrow({ where: { id: o.id }, select: ORDER_SELECT }));
-    await this.notify(store.ownerId, { orderId: order.id, status: order.status });
+    await this.notifyStore(store.id, { orderId: order.id, status: order.status });
     return order;
   }
 
   // Comprobante del Yape/Plin. "En revisión" no es "pagado": lo confirma la tienda.
   async submitReceipt(userId: string, orderId: string, dto: ReceiptDto) {
-    const order = await this.prisma.order.findFirst({ where: { id: orderId, buyerId: userId }, select: { id: true, status: true, total: true, currency: true, paymentMethod: true, store: { select: { ownerId: true } } } });
+    const order = await this.prisma.order.findFirst({ where: { id: orderId, buyerId: userId }, select: { id: true, status: true, total: true, currency: true, paymentMethod: true, storeId: true } });
     if (!order) throw new NotFoundException('Pedido no encontrado');
     if (order.status !== OrderStatus.PENDING_PAYMENT) throw new ConflictException({ code: 'ORDER_NOT_PAYABLE', message: 'Este pedido ya no espera pago' });
     const file = await this.cloudinary.verifyUpload(userId, 'receipt', dto.receiptPublicId);
@@ -597,7 +617,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         },
       });
     });
-    await this.notify(order.store.ownerId, { orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW });
+    await this.notifyStore(order.storeId, { orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW });
     return this.order(userId, orderId);
   }
 
@@ -605,21 +625,32 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.order.findMany({ where: { buyerId: userId }, orderBy: { createdAt: 'desc' }, take: 50, select: ORDER_SELECT });
   }
 
-  async storeOrders(userId: string, status?: OrderStatus) {
-    const storeId = await this.ownStoreId(userId);
+  async storeOrders(userId: string, store: string | undefined, status?: OrderStatus) {
+    const { storeId } = await this.access.require(userId, store, 'ORDERS', { active: false });
     return this.prisma.order.findMany({ where: { storeId, ...(status && { status }) }, orderBy: { createdAt: 'desc' }, take: 100, select: ORDER_SELECT });
   }
 
   async order(userId: string, id: string) {
-    const o = await this.prisma.order.findFirst({ where: { id, OR: [{ buyerId: userId }, { store: { ownerId: userId } }] }, select: ORDER_SELECT });
-    if (!o) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.prisma.order.findUnique({ where: { id }, select: ORDER_SELECT });
+    if (!o || (o.buyer.id !== userId && !(await this.canOrders(userId, o.store.id)))) throw new NotFoundException('Pedido no encontrado');
+    return o;
+  }
+
+  // La dueña o un administrador con permiso de pedidos.
+  private async canOrders(userId: string, storeId: string) {
+    return this.access.require(userId, storeId, 'ORDERS', { active: false }).then(() => true, () => false);
+  }
+
+  /** Pedido de una tienda que esta persona atiende; si no puede, «no encontrado» (no se revela que existe). */
+  private async storeOrder(userId: string, orderId: string) {
+    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { id: true, buyerId: true, status: true, storeId: true } });
+    if (!o || !(await this.canOrders(userId, o.storeId))) throw new NotFoundException('Pedido no encontrado');
     return o;
   }
 
   // La tienda revisa el comprobante: confirma (pagado) o rechaza (el comprador puede subir otro).
   async reviewPayment(userId: string, orderId: string, approve: boolean, reason?: string) {
-    const o = await this.prisma.order.findFirst({ where: { id: orderId, store: { ownerId: userId } }, select: { id: true, buyerId: true, status: true } });
-    if (!o) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.storeOrder(userId, orderId);
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.order.updateMany({
         where: { id: orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW },
@@ -638,8 +669,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // La tienda avanza el pedido pagado: preparando → enviado / listo para recoger → entregado.
   async setStatus(userId: string, orderId: string, dto: OrderStatusDto) {
-    const o = await this.prisma.order.findFirst({ where: { id: orderId, store: { ownerId: userId } }, select: { status: true, buyerId: true } });
-    if (!o) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.storeOrder(userId, orderId);
     if (!canAdvance(o.status, dto.status)) throw new ConflictException('El pedido debe estar pagado y solo avanza hacia adelante');
     const { count } = await this.prisma.order.updateMany({
       where: { id: orderId, status: o.status },
@@ -656,8 +686,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // Cancela antes del pago (comprador o tienda): el stock vuelve y el cupón queda libre si sigue vigente.
   async cancel(userId: string, orderId: string) {
-    const o = await this.prisma.order.findFirst({ where: { id: orderId, OR: [{ buyerId: userId }, { store: { ownerId: userId } }] }, select: { id: true } });
-    if (!o) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { buyerId: true, storeId: true } });
+    if (!o || (o.buyerId !== userId && !(await this.canOrders(userId, o.storeId)))) throw new NotFoundException('Pedido no encontrado');
     const done = await this.prisma.$transaction((tx) => this.cancelOrderTx(tx, orderId, OrderStatus.PENDING_PAYMENT));
     if (!done) throw new ConflictException('Solo se cancelan pedidos que aún no se pagaron');
     return this.order(userId, orderId);
@@ -679,6 +709,10 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       if (!count && (await tx.productVariant.count({ where: { productId } }))) return;
     }
     await tx.product.update({ where: { id: productId }, data: { stock: { increment: qty } } });
+  }
+
+  private async notifyStore(storeId: string, payload: Prisma.InputJsonObject) {
+    for (const id of await this.access.orderPeople(storeId)) await this.notify(id, payload);
   }
 
   private notify(userId: string, payload: Prisma.InputJsonObject) {

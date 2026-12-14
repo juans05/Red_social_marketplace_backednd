@@ -9,12 +9,12 @@ describe('LiveService.token', () => {
   const prisma = { liveSession: { findUnique: async () => ({ hostId: 'host', status: LiveStatus.LIVE }) } };
 
   it('answers 503 when LiveKit is not configured', async () => {
-    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any, {} as any);
     await expect(svc.token(null, 'l1')).rejects.toMatchObject({ status: 503 });
   });
 
   it('only the host may publish; viewers (even anonymous) subscribe to the room', async () => {
-    const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+    const svc = new LiveService(prisma as any, config(LK) as any, {} as any, {} as any);
     const jwt = new JwtService();
     const host = await svc.token({ id: 'host', username: 'ana' } as any, 'l1');
     const anon = await svc.token(null, 'l1');
@@ -38,7 +38,7 @@ describe('LiveService.resolveGame', () => {
       liveGameAnswer: { findMany: async (a: any) => [{ userId: 'u1', choice: 2 }, { userId: 'u2', choice: 0 }].filter((x) => x.choice === a.where.choice) },
       coupon: { createMany: async ({ data }: any) => coupons.push(...data) },
     };
-    const svc = new LiveService({ $transaction: (fn: any) => fn(tx) } as any, config({}) as any, {} as any);
+    const svc = new LiveService({ $transaction: (fn: any) => fn(tx) } as any, config({}) as any, {} as any, {} as any);
     const emitted: any[] = [];
     svc.emit = (_id, ev, data) => emitted.push([ev, data]);
     await Promise.all([svc.resolveGame('g1'), svc.resolveGame('g1')]);
@@ -54,7 +54,7 @@ describe('LiveService: LIVE de amigos', () => {
       liveSession: { findUnique: async () => ({ hostId: 'host', visibility: 'FRIENDS' }) },
       follow: { count: async (a: any) => follows.filter(([f, d]) => a.where.OR.some((o: any) => o.followerId === f && o.followedId === d)).length },
     };
-    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any, {} as any);
     expect(await svc.canWatch('amiga', 'l1')).toBe(true);
     expect(await svc.canWatch('fan', 'l1')).toBe(false); // solo sigue, no es amiga
     expect(await svc.canWatch(null, 'l1')).toBe(false);
@@ -66,7 +66,7 @@ describe('LiveService: LIVE de súper amigos', () => {
     liveSession: { findUnique: async () => ({ hostId: 'host', status: LiveStatus.LIVE, visibility: 'CLOSE_FRIENDS' }) },
     closeFriend: { findUnique: async (a: any) => (a.where.ownerId_friendId.friendId === 'amiga' ? { ownerId: 'host' } : null) },
   };
-  const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+  const svc = new LiveService(prisma as any, config(LK) as any, {} as any, {} as any);
 
   it('only the host and their list can watch; others and anonymous get 404', async () => {
     expect(await svc.canWatch('host', 'l1')).toBe(true);
@@ -85,13 +85,14 @@ describe('LiveService: LIVE de súper amigos', () => {
     const p = {
       liveSession: { findFirst: async () => null },
       store: {
-        findUnique: async () => ({ id: 's1', status: 'ACTIVE', verificationStatus: 'APPROVED' }),
+        findUniqueOrThrow: async () => ({ id: 's1', status: 'ACTIVE', verificationStatus: 'APPROVED' }),
         findFirst: async () => ({ id: 's1' }),
       },
       moderationAction: { findFirst: async () => null },
       creditLedger: { aggregate: async () => ({ _sum: { secondsDelta: 3600 } }) },
     };
-    const s = new LiveService(p as any, config({}) as any, {} as any);
+    const access = { access: async () => ({ storeId: 's1', ownerId: 'host' }), require: async () => ({}) };
+    const s = new LiveService(p as any, config({}) as any, {} as any, access as any);
     await expect(s.create({ id: 'host', emailVerifiedAt: new Date(), createdAt: new Date() } as any, { title: 'Feria', mode: 'COMMERCE', visibility: 'CLOSE_FRIENDS' } as any))
       .rejects.toMatchObject({ status: 400 });
   });
@@ -103,7 +104,7 @@ describe('LiveService: requisitos para transmitir', () => {
       moderationAction: { findFirst: async () => strike && { createdAt: strike } },
       store: { findFirst: async () => (store ? { id: 's1' } : null) },
       liveSession: { findFirst: async () => null },
-    } as any, config({}) as any, {} as any);
+    } as any, config({}) as any, {} as any, {} as any);
   const dto = { title: 'Hola', mode: 'SOCIAL' } as any;
   const user = (daysOld: number) => ({ id: 'u', emailVerifiedAt: new Date(), createdAt: new Date(Date.now() - daysOld * 86_400_000) }) as any;
 
@@ -123,7 +124,7 @@ describe('LiveService.enforceAudience', () => {
       liveSession: { findMany: async () => [{ id: 'l1', hostId: 'host', visibility: 'CLOSE_FRIENDS' }] },
       closeFriend: { findMany: async () => [{ friendId: 'amiga' }] },
     };
-    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any, {} as any);
     const kicked: (string | null)[] = [];
     const sock = (id: string | null) => ({ data: { user: id && { id } }, emit: () => undefined, leave: () => kicked.push(id) });
     svc.server = { in: () => ({ fetchSockets: async () => [sock('host'), sock('amiga'), sock('examigo'), sock(null)] }) } as any;
@@ -135,7 +136,7 @@ describe('LiveService.enforceAudience', () => {
 describe('LiveService.endAbandoned', () => {
   it('ends a LIVE whose room has had no video for ABANDON_MS, keeps the one still publishing', async () => {
     const prisma = { liveSession: { findMany: async () => [{ id: 'l1', hostId: 'a' }, { id: 'l2', hostId: 'b' }] } };
-    const svc = new LiveService(prisma as any, config(LK) as any, {} as any);
+    const svc = new LiveService(prisma as any, config(LK) as any, {} as any, {} as any);
     const ended: string[] = [];
     svc.end = (async (_h: string, id: string) => ended.push(id)) as any;
     const f = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ rooms: [{ name: 'l1', num_publishers: 1 }] })));
@@ -159,7 +160,7 @@ describe('LiveService: yapa', () => {
       },
       hold: { count: async (a: any) => (a.where.liveSessionId === 'l1' && a.where.status.not === 'CANCELLED' ? count : -1) },
     };
-    const svc = new LiveService(prisma as any, config({}) as any, {} as any);
+    const svc = new LiveService(prisma as any, config({}) as any, {} as any, {} as any);
     const emitted: any[] = [];
     svc.emit = (_id, ev, data) => emitted.push([ev, data]);
     return { svc, emitted, saved };

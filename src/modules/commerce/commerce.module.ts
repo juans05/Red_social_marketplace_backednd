@@ -8,43 +8,91 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommerceService } from './commerce.service';
+import { StoreAccessService } from './store-access';
+import { StoreId } from './store-id.decorator';
 import {
-  AppearanceDto, CatalogQuery, CheckoutDto, HoldDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, StoreProfileDto, TapDto, UpdateProductDto, VerificationDto,
+  AppearanceDto, CatalogQuery, CheckoutDto, HoldDto, InviteMemberDto, MemberDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, StoreProfileDto, TapDto, UpdateProductDto, VerificationDto,
 } from './dto';
 
 @ApiTags('Tiendas')
 @Controller()
 class StoresController {
-  constructor(private readonly commerce: CommerceService) {}
+  constructor(private readonly commerce: CommerceService, private readonly access: StoreAccessService) {}
 
+  // «me» = la tienda elegida en la app (cabecera X-Store-Id) o, sin ella, la primera propia.
   @Get('stores/me') @Auth()
-  myStore(@CurrentUser('id') userId: string) {
-    return this.commerce.myStore(userId);
+  myStore(@CurrentUser('id') userId: string, @StoreId() storeId?: string) {
+    return this.commerce.myStore(userId, storeId);
   }
 
   @Put('stores/me') @Auth()
-  @ApiOperation({ summary: 'Abrir o editar mi tienda (la cuenta pasa a vendedora). Yape/Plin son de la tienda: el pago no pasa por Ventigo' })
-  saveStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto) {
-    return this.commerce.saveStore(user, dto);
+  @ApiOperation({ summary: 'Editar la tienda elegida (o abrir la primera). Yape/Plin son de la tienda: el pago no pasa por Ventigo' })
+  saveStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto, @StoreId() storeId?: string) {
+    return this.commerce.saveStore(user, storeId, dto);
+  }
+
+  @Get('stores/mine') @Auth()
+  @ApiOperation({ summary: 'Mis tiendas, las que ayudo a llevar y las invitaciones pendientes' })
+  mine(@CurrentUser('id') userId: string) {
+    return this.access.mine(userId);
+  }
+
+  @Post('stores') @Auth()
+  @ApiOperation({ summary: 'Abrir otra tienda (hasta 5 por persona)' })
+  createStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto) {
+    return this.commerce.createStore(user, dto);
+  }
+
+  @Get('stores/me/team') @Auth()
+  team(@CurrentUser('id') userId: string, @StoreId() storeId?: string) {
+    return this.access.team(userId, storeId);
+  }
+
+  @Post('stores/me/team') @Auth()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Invitar al equipo: administrador (solo la dueña) o presentador. Nadie da un permiso que no tiene' })
+  invite(@CurrentUser('id') userId: string, @Body() dto: InviteMemberDto, @StoreId() storeId?: string) {
+    return this.access.invite(userId, storeId, dto);
+  }
+
+  @Patch('stores/me/team/:memberId') @Auth()
+  updateMember(@CurrentUser('id') userId: string, @Param('memberId') memberId: string, @Body() dto: MemberDto, @StoreId() storeId?: string) {
+    return this.access.update(userId, storeId, memberId, dto);
+  }
+
+  @Delete('stores/me/team/:memberId') @Auth()
+  @ApiOperation({ summary: 'Quitar a alguien del equipo, o salir uno mismo' })
+  removeMember(@CurrentUser('id') userId: string, @Param('memberId') memberId: string, @StoreId() storeId?: string) {
+    return this.access.remove(userId, storeId, memberId);
+  }
+
+  @Post('stores/:id/team/accept') @Auth() @HttpCode(200)
+  accept(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.access.accept(userId, id);
+  }
+
+  @Post('stores/:id/team/decline') @Auth() @HttpCode(200)
+  decline(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.access.decline(userId, id);
   }
 
   @Put('stores/me/documents') @Auth()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @ApiOperation({ summary: 'Enviar documentos para verificar mi tienda: selfie con DNI, fotos del negocio y RUC opcional' })
-  submitDocuments(@CurrentUser() user: AuthUser, @Body() dto: StoreDocumentsDto) {
-    return this.commerce.submitDocuments(user, dto);
+  submitDocuments(@CurrentUser() user: AuthUser, @Body() dto: StoreDocumentsDto, @StoreId() storeId?: string) {
+    return this.commerce.submitDocuments(user, storeId, dto);
   }
 
   @Put('stores/me/appearance') @Auth()
   @ApiOperation({ summary: 'Portada, logo, color (se oscurece si la letra blanca no se lee) y hasta 3 destacados' })
-  saveAppearance(@CurrentUser('id') userId: string, @Body() dto: AppearanceDto) {
-    return this.commerce.saveAppearance(userId, dto);
+  saveAppearance(@CurrentUser('id') userId: string, @Body() dto: AppearanceDto, @StoreId() storeId?: string) {
+    return this.commerce.saveAppearance(userId, storeId, dto);
   }
 
   @Put('stores/me/profile') @Auth()
   @ApiOperation({ summary: 'Información de la página: qué se muestra, horario, cambios, preguntas, pestañas y mensaje de WhatsApp' })
-  saveProfile(@CurrentUser('id') userId: string, @Body() dto: StoreProfileDto) {
-    return this.commerce.saveProfile(userId, dto);
+  saveProfile(@CurrentUser('id') userId: string, @Body() dto: StoreProfileDto, @StoreId() storeId?: string) {
+    return this.commerce.saveProfile(userId, storeId, dto);
   }
 
   @Get('stores/:slug') @OptionalAuth()
@@ -71,18 +119,18 @@ class StoresController {
   }
 
   @Get('products/mine') @Auth()
-  myProducts(@CurrentUser('id') userId: string) {
-    return this.commerce.myProducts(userId);
+  myProducts(@CurrentUser('id') userId: string, @StoreId() storeId?: string) {
+    return this.commerce.myProducts(userId, storeId);
   }
 
   @Post('products') @Auth()
-  createProduct(@CurrentUser('id') userId: string, @Body() dto: ProductDto) {
-    return this.commerce.createProduct(userId, dto);
+  createProduct(@CurrentUser('id') userId: string, @Body() dto: ProductDto, @StoreId() storeId?: string) {
+    return this.commerce.createProduct(userId, storeId, dto);
   }
 
   @Patch('products/:id') @Auth()
-  updateProduct(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: UpdateProductDto) {
-    return this.commerce.updateProduct(userId, id, dto);
+  updateProduct(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: UpdateProductDto, @StoreId() storeId?: string) {
+    return this.commerce.updateProduct(userId, storeId, id, dto);
   }
 
   @Get('products/:id')
@@ -129,8 +177,8 @@ class OrdersController {
 
   @Get('orders/store')
   @ApiOperation({ summary: 'Pedidos de mi tienda' })
-  storeOrders(@CurrentUser('id') userId: string, @Query() q: OrdersQuery) {
-    return this.commerce.storeOrders(userId, q.status);
+  storeOrders(@CurrentUser('id') userId: string, @Query() q: OrdersQuery, @StoreId() storeId?: string) {
+    return this.commerce.storeOrders(userId, storeId, q.status);
   }
 
   @Get('orders/:id')
@@ -205,7 +253,7 @@ class AdminStoresController {
 @Module({
   imports: [MediaModule],
   controllers: [StoresController, OrdersController, AdminStoresController],
-  providers: [CommerceService],
-  exports: [CommerceService],
+  providers: [CommerceService, StoreAccessService],
+  exports: [CommerceService, StoreAccessService],
 })
 export class CommerceModule {}
