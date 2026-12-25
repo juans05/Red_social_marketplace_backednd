@@ -152,7 +152,7 @@ class StoresController {
   @Get('products')
   @ApiOperation({ summary: 'Catálogo de todas las tiendas (con stock), con búsqueda' })
   catalog(@Query() q: CatalogQuery) {
-    return this.commerce.catalog(q.q?.trim() || undefined, q.cursor);
+    return this.commerce.catalog(q.q?.trim() || undefined, q.cursor, q);
   }
 
   @Get('products/mine') @Auth()

@@ -212,6 +212,7 @@ model Category {
   sortOrder Int           @default(0)
   videos    Video[]
   lives     LiveSession[]
+  products  Product[]
 
   @@map("categories")
 }
@@ -483,6 +484,7 @@ model Store {
   slug                String             @unique
   description         String?
   logoUrl             String?
+  district            String?            @db.VarChar(60) // para filtrar en la Tienda; público (la dirección de recojo no)
   status              StoreStatus        @default(ACTIVE)
   verificationStatus  VerificationStatus @default(PENDING)
   whatsappNumber      String?
@@ -631,6 +633,8 @@ model Product {
   options       String[]      @default([]) // lo que elige el comprador. Con variantes: sus etiquetas ("Rojo / M"); sin ellas, tallas con un solo stock
   variantGroups Json? // [{ name: "Color", values: ["Rojo","Azul"] }, { name: "Talla", values: ["S","M"] }]
   collection    String?       @db.VarChar(30) // pestaña en la página de la tienda ("Casacas"); la escribe la vendedora
+  categoryId    String?       // rubro para filtrar en la Tienda (las mismas categorías de videos y LIVE)
+  category      Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
@@ -645,6 +649,7 @@ model Product {
   branchStock  BranchStock[]
 
   @@index([storeId, status])
+  @@index([categoryId])
   @@map("products")
 }
 

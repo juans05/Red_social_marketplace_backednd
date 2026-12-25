@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DeliveryMethod, OrderStatus, PaymentMethod, ProductStatus, StoreRole, VerificationStatus } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
+  ArrayMaxSize, ArrayMinSize, ArrayUnique, IsArray, IsBoolean, IsDefined, IsIn, IsInt, IsNumber, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested,
 } from 'class-validator';
 import { AUTO_FAQS, MAX_FAQS, TAP_KINDS } from './store-page';
 
@@ -60,6 +60,7 @@ export class CreateBranchDto extends BranchFieldsDto {
 export class StoreDto {
   @IsString() @Length(2, 60) name: string;
   @IsOptional() @IsString() @MaxLength(300) description?: string;
+  @IsOptional() @IsString() @MaxLength(60) district?: string | null;
   @ApiPropertyOptional({ description: 'Número de WhatsApp para coordinar la entrega' })
   @IsOptional() @Matches(PHONE, { message: 'Número de WhatsApp inválido' }) whatsappNumber?: string;
   @ApiPropertyOptional({ description: 'Celular donde la tienda recibe Yape (el pago va directo a la tienda)' })
@@ -151,6 +152,8 @@ class ProductExtrasDto {
   @IsOptional() @IsArray() @ArrayMaxSize(6) @IsString({ each: true }) @MaxLength(300, { each: true }) photos?: string[];
   @ApiPropertyOptional({ example: 'Casacas', description: 'Pestaña en la página de la tienda; null la quita' })
   @IsOptional() @Transform(clean) @IsString() @MaxLength(30, { message: 'La pestaña puede tener hasta 30 letras' }) collection?: string | null;
+  @ApiPropertyOptional({ description: 'id de GET /categories; null la quita' })
+  @IsOptional() @IsString() @MaxLength(40) categoryId?: string | null;
 }
 
 export class ProductDto extends ProductExtrasDto {
@@ -217,6 +220,10 @@ export class ReviewDto {
 export class CatalogQuery {
   @IsOptional() @IsString() @MaxLength(50) q?: string;
   @IsOptional() @IsString() @MaxLength(40) cursor?: string;
+  @IsOptional() @IsString() @MaxLength(40) categoryId?: string;
+  @IsOptional() @IsString() @MaxLength(60) district?: string;
+  @IsOptional() @IsNumber() @Min(0) minPrice?: number;
+  @IsOptional() @IsNumber() @Min(0) maxPrice?: number;
 }
 
 export class CheckoutDto {

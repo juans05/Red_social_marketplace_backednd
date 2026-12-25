@@ -17,10 +17,10 @@ type Tx = Prisma.TransactionClient;
 
 const PRODUCT_SELECT = {
   id: true, storeId: true, title: true, description: true, price: true, currency: true, stock: true, status: true, images: true, options: true,
-  variantGroups: true, variants: { select: { label: true, stock: true } }, collection: true, branchStock: { select: { branchId: true, label: true, stock: true } },
+  variantGroups: true, variants: { select: { label: true, stock: true } }, collection: true, categoryId: true, branchStock: { select: { branchId: true, label: true, stock: true } },
 } satisfies Prisma.ProductSelect;
 const STORE_PUBLIC = {
-  id: true, name: true, slug: true, description: true, logoUrl: true, coverUrl: true, themeColor: true, verificationStatus: true, whatsappNumber: true,
+  id: true, name: true, slug: true, description: true, logoUrl: true, coverUrl: true, themeColor: true, verificationStatus: true, whatsappNumber: true, district: true,
   deliveryFee: true, deliveryArea: true, shippingFee: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.StoreSelect;
@@ -274,18 +274,20 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   // Catálogo de todas las tiendas: lo nuevo primero, solo con stock.
-  async catalog(q?: string, cursor?: string) {
+  // ponytail: el precio se compara con el de lista, sin las ofertas de la sucursal; el distrito es el de la empresa.
+  async catalog(q?: string, cursor?: string, f: { categoryId?: string; district?: string; minPrice?: number; maxPrice?: number } = {}) {
     const rows = await this.prisma.product.findMany({
       where: {
-        status: ProductStatus.ACTIVE, stock: { gt: 0 }, store: { status: StoreStatus.ACTIVE },
+        status: ProductStatus.ACTIVE, stock: { gt: 0 }, store: { status: StoreStatus.ACTIVE, ...(f.district && { district: f.district }) },
+        ...(f.categoryId && { categoryId: f.categoryId }), price: { gte: f.minPrice, lte: f.maxPrice },
         ...(q && { OR: [{ title: { contains: q, mode: 'insensitive' } }, { description: { contains: q, mode: 'insensitive' } }] }),
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: CATALOG_PAGE + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      select: { ...PRODUCT_SELECT, store: { select: { id: true, name: true, slug: true, ...BRANCH_PUBLIC } } },
+      select: { ...PRODUCT_SELECT, store: { select: { id: true, name: true, slug: true, district: true, ...BRANCH_PUBLIC } } },
     });
-    const items = rows.slice(0, CATALOG_PAGE).map(({ store: s, ...p }) => ({ ...p, store: { id: s.id, name: s.name, slug: s.slug, branches: publicBranches(s) } }));
+    const items = rows.slice(0, CATALOG_PAGE).map(({ store: s, ...p }) => ({ ...p, store: { id: s.id, name: s.name, slug: s.slug, district: s.district, branches: publicBranches(s) } }));
     const ratings = await this.productRatings(items.map((p) => p.id));
     return { items: items.map((p) => ({ ...p, rating: ratings.get(p.id) ?? null })), nextCursor: rows.length > CATALOG_PAGE ? items.at(-1)!.id : null };
   }
