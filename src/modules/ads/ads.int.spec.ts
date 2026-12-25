@@ -63,6 +63,27 @@ run('Publicidad', () => {
     expect(await ads.brand(b.owner.id, b.store.id)).toMatchObject({ deposited: 140, spent: 140, committed: 0, available: 0 });
   });
 
+  it('un mismo LIVE no se cobra en dos campañas', async () => {
+    const b = await brand(), creator = await user();
+    await fund(b, 220);
+    for (const d of [1, 2]) {
+      await ads.create(b.owner.id, b.store.id, campaign([creator.id]));
+      const offer = (await ads.mine(creator.id)).find((o) => o.status === 'PENDING')!;
+      await ads.answer(creator.id, offer.id, { action: 'ACCEPT', liveAt: inDays(d) });
+    }
+    await prisma.adOffer.updateMany({ where: { creatorId: creator.id }, data: { liveAt: new Date(Date.now() - 3_600_000) } });
+    await prisma.liveSession.create({ data: { hostId: creator.id, mode: LiveMode.SOCIAL, title: 'Ad', status: LiveStatus.ENDED, startedAt: new Date(Date.now() - 3_600_000), endedAt: new Date() } });
+    const [a, z] = await ads.mine(creator.id);
+    await ads.deliver(creator.id, a.id);
+    await expect(ads.deliver(creator.id, z.id)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('quien lleva una sola sucursal no gasta en publicidad', async () => {
+    const b = await brand(), m = await user();
+    await prisma.storeMember.create({ data: { storeId: b.store.id, userId: m.id, role: 'ADMIN', permissions: ['MONEY'], branchIds: ['x'], configuredById: b.owner.id, acceptedAt: new Date() } });
+    await expect(ads.brand(m.id, b.store.id)).rejects.toMatchObject({ status: 403 });
+  });
+
   it('dos campañas a la vez no gastan el mismo saldo', async () => {
     const b = await brand(), [x, y] = [await user(), await user()];
     await fund(b, 110);

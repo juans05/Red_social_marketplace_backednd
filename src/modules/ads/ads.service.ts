@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AdDepositStatus, AdKind, AdOfferStatus, BlockKind, LiveStatus, NotificationType, Prisma, UserStatus, VideoStatus, WalletEntryType } from '@prisma/client';
+import { AdDepositStatus, AdKind, AdOfferStatus, BlockKind, LiveStatus, NotificationType, Prisma, UserStatus, VideoStatus, Visibility, WalletEntryType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { StoreAccessService } from '../commerce/store-access';
 import { CloudinaryService } from '../media/cloudinary.service';
@@ -34,6 +34,13 @@ export class AdsService {
     private readonly live: LiveService,
   ) {}
 
+  /** La publicidad gasta plata de toda la empresa: dueña o administrador con «dinero» que no esté limitado a sucursales. */
+  private async brandAccess(userId: string, storeId: string | undefined) {
+    const a = await this.access.require(userId, storeId, 'MONEY');
+    if (a.branchIds?.length) throw new ForbiddenException('La publicidad la maneja quien lleva toda la empresa');
+    return a;
+  }
+
   // Todo lo que mueve saldo o agenda va en serie: dos aceptaciones a la vez no pueden gastar el mismo sol.
   private async serial<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
     try {
@@ -64,7 +71,7 @@ export class AdsService {
   // ---------- Marca ----------
 
   async brand(userId: string, storeId?: string) {
-    const a = await this.access.require(userId, storeId, 'MONEY');
+    const a = await this.brandAccess(userId, storeId);
     await this.settle({ campaign: { storeId: a.storeId } });
     const [money, campaigns, deposits] = await Promise.all([
       this.money(this.prisma, a.storeId),
@@ -86,7 +93,7 @@ export class AdsService {
   }
 
   async create(userId: string, storeId: string | undefined, dto: NewCampaign) {
-    const a = await this.access.require(userId, storeId, 'MONEY');
+    const a = await this.brandAccess(userId, storeId);
     const ids = dto.auto ? await this.findCreators(userId, a.storeId, dto.kind, dto.auto) : [...new Set(dto.creatorIds ?? [])];
     if (!ids.length) throw bad(dto.auto ? 'Todavía no encontramos creadores disponibles. Elígelos tú' : 'Elige al menos un creador');
     const creators = await this.prisma.user.findMany({ where: { id: { in: ids }, deletedAt: null, status: UserStatus.ACTIVE }, select: { id: true } });
@@ -139,7 +146,7 @@ export class AdsService {
 
   /** La marca responde a una contraoferta. */
   async decide(userId: string, storeId: string | undefined, offerId: string, accept: boolean) {
-    const a = await this.access.require(userId, storeId, 'MONEY');
+    const a = await this.brandAccess(userId, storeId);
     const done = await this.serial(async (tx) => {
       const o = await tx.adOffer.findFirst({ where: { id: offerId, campaign: { storeId: a.storeId } }, include: { campaign: true } });
       if (!o) throw new NotFoundException('Oferta no encontrada');
@@ -158,7 +165,7 @@ export class AdsService {
   }
 
   async deposit(userId: string, storeId: string | undefined, amount: number, receiptId: string, offerId?: string) {
-    const a = await this.access.require(userId, storeId, 'MONEY');
+    const a = await this.brandAccess(userId, storeId);
     if ((await this.prisma.adDeposit.count({ where: { storeId: a.storeId, status: AdDepositStatus.PENDING } })) >= 3) throw bad('Ya tienes 3 depósitos en revisión');
     const file = await this.cloudinary.verifyUpload(userId, 'receipt', receiptId);
     const d = await this.prisma.adDeposit.create({ data: { storeId: a.storeId, createdById: userId, amount, receiptUrl: this.cloudinary.imageUrl(file, 'c_limit,w_1200') } });
@@ -280,10 +287,11 @@ export class AdsService {
     } else if (c.kind === AdKind.LIVE) {
       const at = o.liveAt!.getTime();
       const lives = await this.prisma.liveSession.findMany({
-        where: { hostId: userId, endedAt: { not: null }, startedAt: { gte: new Date(at - 2 * 3_600_000), lte: new Date(at + 6 * 3_600_000) } },
+        where: { hostId: userId, visibility: Visibility.PUBLIC, endedAt: { not: null }, startedAt: { gte: new Date(at - 2 * 3_600_000), lte: new Date(at + 6 * 3_600_000) } },
         select: { id: true, startedAt: true, endedAt: true },
       });
-      const done = lives.find((l) => l.endedAt!.getTime() - l.startedAt!.getTime() >= (c.liveHours * 60 - 5) * 60_000);
+      const used = await this.prisma.adOffer.findMany({ where: { liveSessionId: { in: lives.map((l) => l.id) } }, select: { liveSessionId: true } });
+      const done = lives.find((l) => !used.some((u) => u.liveSessionId === l.id) && l.endedAt!.getTime() - l.startedAt!.getTime() >= (c.liveHours * 60 - 5) * 60_000);
       if (!done) throw bad(`No encontramos tu LIVE de ${c.liveHours} h en la fecha acordada. Termínalo y vuelve a intentar`);
       data.liveSessionId = done.id;
     } else {
@@ -292,15 +300,20 @@ export class AdsService {
       if (Date.now() < last + MENTION_WINDOW_MIN * 60_000) throw bad(`Espera ${MENTION_WINDOW_MIN} minutos después del último anuncio`);
       data.paidCents = await this.mentionsDue(o);
     }
-    const { count } = await this.prisma.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.ACCEPTED }, data });
-    if (!count) throw new ConflictException('Ya se entregó');
+    // En transacción serializable: dos entregas a la vez no pueden usar el mismo LIVE.
+    await this.serial(async (tx) => {
+      const liveId = data.liveSessionId as string | undefined;
+      if (liveId && (await tx.adOffer.count({ where: { liveSessionId: liveId } }))) throw bad('Ese LIVE ya se usó en otra campaña');
+      const { count } = await tx.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.ACCEPTED }, data });
+      if (!count) throw new ConflictException('Ya se entregó');
+    });
     void this.notify(c.createdById, `Un creador cumplió con «${c.productName}». Tienes ${REVIEW_HOURS} horas para revisar; si no, se paga solo`);
     return { ok: true };
   }
 
   /** La marca revisa la entrega: aprueba (se paga) o reclama (decide el administrador). */
   async review(userId: string, storeId: string | undefined, offerId: string, ok: boolean, reason?: string) {
-    const a = await this.access.require(userId, storeId, 'MONEY');
+    const a = await this.brandAccess(userId, storeId);
     const o = await this.prisma.adOffer.findFirst({ where: { id: offerId, status: AdOfferStatus.DELIVERED, campaign: { storeId: a.storeId } }, include: { campaign: true } });
     if (!o) throw bad('No hay nada por revisar');
     if (ok) await this.pay(o.id);
