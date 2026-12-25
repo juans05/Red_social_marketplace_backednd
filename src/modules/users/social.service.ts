@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BlockKind, NotificationType, StoreStatus, VideoStatus, Visibility } from '@prisma/client';
+import { BlockKind, ChallengeStatus, NotificationType, StoreStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { creatorLevel } from '../live/challenges';
 import { HIDDEN_OWNER } from '../videos/feed.service';
 
 const FOLLOW_PAGE = 30;
@@ -24,8 +25,9 @@ export class SocialService {
       },
     });
     if (!u) throw new NotFoundException('Perfil no disponible');
-    const [videos, follow, followsMe, block, close] = await Promise.all([
+    const [videos, challengesDone, follow, followsMe, block, close] = await Promise.all([
       this.prisma.video.count({ where: { ownerId: u.id, deletedAt: null, status: VideoStatus.READY, visibility: Visibility.PUBLIC } }),
+      this.prisma.challenge.count({ where: { hostId: u.id, status: ChallengeStatus.DONE } }),
       viewerId ? this.prisma.follow.findUnique({ where: { followerId_followedId: { followerId: viewerId, followedId: u.id } } }) : null,
       viewerId ? this.prisma.follow.findUnique({ where: { followerId_followedId: { followerId: u.id, followedId: viewerId } } }) : null,
       viewerId ? this.prisma.block.findUnique({ where: { blockerId_blockedId: { blockerId: viewerId, blockedId: u.id } } }) : null,
@@ -34,6 +36,7 @@ export class SocialService {
     const { _count, stores, ...rest } = u;
     return {
       ...rest, store: stores[0] ?? null, followers: _count.followers, following: _count.following, videos,
+      challengesDone, level: creatorLevel(challengesDone),
       isMe: viewerId === u.id, isFollowing: !!follow, followsMe: !!followsMe, isFriend: !!follow && !!followsMe,
       isCloseFriend: !!close, blockedAs: block?.kind ?? null,
     };

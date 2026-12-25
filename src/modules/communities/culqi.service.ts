@@ -3,12 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { CommunityPaymentStatus, NotificationType, PaymentMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CommunitiesService } from './communities.service';
-import { CULQI_MIN_CENTS, TAPZA_FEE, culqiCharge, culqiKeyWorks, keyMode, paySession, readSession, seal, unseal } from './culqi';
+import { CULQI_MIN_CENTS, TAPZA_FEE, culqiBody, culqiCharge, culqiKeyWorks, keyMode, payPage, paySession, readSession, seal, unseal } from './culqi';
 import { CulqiChargeDto, CulqiKeysDto } from './dto';
-
-const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-// JSON dentro de <script>: sin "<" para que nada cierre la etiqueta.
-const inline = (o: unknown) => JSON.stringify(o).replace(/</g, '\\u003c');
 
 @Injectable()
 export class CulqiService {
@@ -79,63 +75,7 @@ export class CulqiService {
     const s = this.session(token);
     const [c, u] = await Promise.all([this.payable(s.c), this.prisma.user.findUniqueOrThrow({ where: { id: s.u }, select: { email: true } })]);
     const cfg = { pk: c.culqiPublicKey, title: c.name.slice(0, 40), amount: c.cents, email: u.email, chargeUrl: `${url}/charge`, returnUrl: url };
-    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pagar ${esc(c.name)}</title>
-<style>body{margin:0;font-family:system-ui,sans-serif;color:#17121C;background:#fff}#msg{padding:16px 20px;text-align:center;color:#6A6170}#msg.err{color:#B3261E}</style>
-</head><body><div id="msg">Cargando el pago seguro…</div><div id="culqi"></div>
-<script src="https://js.culqi.com/checkout-js"></script>
-<script src="https://3ds.culqi.com"></script>
-<script>
-const cfg = ${inline(cfg)};
-let tokenId = null, email = cfg.email, device = null, paying = false;
-const msg = (t, err) => { const m = document.getElementById('msg'); m.textContent = t || ''; m.className = err ? 'err' : ''; };
-const tell = (s) => { try { TapzaPay.postMessage(s); } catch (e) {} };
-async function charge(auth) {
-  if (paying) return;
-  paying = true;
-  msg('Procesando el pago…');
-  try {
-    const r = await fetch(cfg.chargeUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tokenId, email, device: device || undefined, auth3ds: auth || undefined }) });
-    const j = await r.json().catch(() => ({}));
-    if (j.status === 'PAID') { msg('¡Pago aprobado!'); return tell('PAID'); }
-    if (j.status === '3DS') {
-      msg('Tu banco pide confirmar el pago');
-      Culqi3DS.settings = { charge: { totalAmount: cfg.amount, returnUrl: cfg.returnUrl, currency: 'PEN' }, card: { email } };
-      return Culqi3DS.initAuthentication(tokenId);
-    }
-    msg(j.message || 'No se pudo realizar el cobro', true);
-    tell('ERROR');
-  } catch (e) {
-    msg('Sin conexión. Revisa tu internet y vuelve a intentarlo.', true);
-  } finally {
-    paying = false;
-  }
-}
-window.addEventListener('message', (e) => {
-  if (e.origin !== location.origin || !e.data) return;
-  if (e.data.parameters3DS) charge(e.data.parameters3DS);
-  else if (e.data.error) { msg(e.data.error, true); tell('ERROR'); }
-}, false);
-(async () => {
-  Culqi3DS.publicKey = cfg.pk;
-  Culqi3DS.options = { showModal: true, showLoading: true, showIcon: true, style: { btnColor: '#D6006A', btnTextColor: '#FFFFFF' } };
-  device = await Culqi3DS.generateDevice().catch(() => null);
-  const pay = new CulqiCheckout(cfg.pk, {
-    settings: { title: cfg.title, currency: 'PEN', amount: cfg.amount },
-    client: { email: cfg.email },
-    options: { lang: 'es', installments: false, modal: false, container: '#culqi',
-      paymentMethods: { tarjeta: true, yape: true, billetera: false, bancaMovil: false, agente: false, cuotealo: false }, paymentMethodsSort: ['tarjeta', 'yape'] },
-    appearance: { menuType: 'sliderTop', buttonCardPayText: 'Pagar', hiddenCulqiLogo: false,
-      defaultStyle: { bannerColor: '#D6006A', buttonBackground: '#D6006A', buttonTextColor: '#FFFFFF', menuColor: '#D6006A', linksColor: '#D6006A', priceColor: '#17121C' } },
-  });
-  pay.culqi = () => {
-    if (pay.token) { tokenId = pay.token.id; email = pay.token.email || cfg.email; charge(); }
-    else if (pay.error) msg(pay.error.user_message || 'Revisa los datos e inténtalo otra vez', true);
-  };
-  pay.open();
-  msg('');
-})();
-</script></body></html>`;
+    return payPage(cfg);
   }
 
   /** La página manda el token de Culqi; el monto y la cuenta se toman de la BD, nunca del teléfono. */
@@ -143,19 +83,8 @@ window.addEventListener('message', (e) => {
     const s = this.session(token);
     const c = await this.payable(s.c);
     const u = await this.prisma.user.findUniqueOrThrow({ where: { id: s.u }, select: { displayName: true, phone: true } });
-    const [first, ...rest] = (u.displayName || 'Cliente').trim().split(/\s+/);
     const r = await culqiCharge(unseal(this.need(), c.culqiSecretEnc!), {
-      amount: c.cents,
-      currency_code: 'PEN',
-      email: dto.email,
-      source_id: dto.tokenId,
-      description: `Membresía ${c.name}`.slice(0, 80),
-      antifraud_details: {
-        first_name: first.slice(0, 50), last_name: (rest.join(' ') || first).slice(0, 50),
-        ...(u.phone && { phone_number: u.phone }), ...(dto.device && { device_finger_print_id: dto.device }),
-      },
-      metadata: { communityId: c.id, userId: s.u },
-      ...(dto.auth3ds && { authentication_3DS: dto.auth3ds }),
+      amount: c.cents, description: `Membresía ${c.name}`.slice(0, 80), metadata: { communityId: c.id, userId: s.u }, ...culqiBody(dto, u),
     });
     if (r.status !== 'PAID') return r;
     try {

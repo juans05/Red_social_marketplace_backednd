@@ -11,10 +11,12 @@ import { VideosModule } from './modules/videos/videos.module';
 import { ModerationModule } from './modules/moderation/moderation.module';
 import { CommerceModule } from './modules/commerce/commerce.module';
 import { LiveModule } from './modules/live/live.module';
+import { CoinsModule } from './modules/coins/coins.module';
 import { CommunitiesModule } from './modules/communities/communities.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { LegalModule } from './modules/legal/legal.module';
 import { PayoutsModule } from './modules/payouts/payouts.module';
+import { AdsModule } from './modules/ads/ads.module';
 import { WaitlistModule } from './modules/waitlist/waitlist.module';
 import { HealthController } from './health.controller';
 
@@ -41,9 +43,11 @@ import { HealthController } from './health.controller';
     CommerceModule,
     LiveModule,
     CommunitiesModule,
+    CoinsModule,
     ChatModule,
     LegalModule,
     PayoutsModule,
+    AdsModule,
     WaitlistModule,
   ],
   controllers: [HealthController],

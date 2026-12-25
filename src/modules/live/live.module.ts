@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Ip, Logger, Module, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Ip, Logger, Module, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -14,7 +14,11 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceModule } from '../commerce/commerce.module';
-import { AdjustCoinsDto, AnswerDto, CreateLiveDto, GameDto, GiftDto, GrantCreditsDto, LiveQuery, LiveSettingsDto, OfferDto, ProductRefDto } from './dto';
+import { ChallengeService } from './challenges.service';
+import {
+  AcceptDto, AdjustCoinsDto, AnswerDto, CreateLiveDto, FinishDto, GameDto, GiftDto, GrantCreditsDto, LaunchDto, LiveQuery, LiveSettingsDto, OfferDto, PlatformChallengeDto,
+  ProductRefDto, ResolveChallengeDto, SellersDto, StakeDto, StartChallengeDto,
+} from './dto';
 import { LiveService } from './live.service';
 import { WalletService } from './wallet.service';
 
@@ -91,6 +95,12 @@ class LiveController {
     return this.live.updateSettings(userId, id, dto);
   }
 
+  @Put('lives/:id/sellers') @Auth()
+  @ApiOperation({ summary: 'Quién vende en este LIVE (tiendas o sucursales). Se puede cambiar a mitad del LIVE' })
+  sellers(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: SellersDto) {
+    return this.live.setSellers(userId, id, dto.sellers);
+  }
+
   @Post('lives/:id/pin') @Auth() @HttpCode(200)
   pin(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: ProductRefDto) {
     return this.live.pin(userId, id, dto.productId);
@@ -157,6 +167,78 @@ class LiveController {
   @ApiOperation({ summary: 'Cargar o quitar monedas a mano (auditado), mientras no exista la compra en la web' })
   adjustCoins(@CurrentUser('id') actorId: string, @Body() dto: AdjustCoinsDto, @Ip() ip: string) {
     return this.wallet.adjust(actorId, dto.username, dto.coins, dto.note, ip);
+  }
+}
+
+@ApiTags('Retos')
+@Controller()
+class ChallengesController {
+  constructor(private readonly challenges: ChallengeService) {}
+
+  @Post('lives/:id/challenges') @Auth()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Lanzar un reto a quien transmite, con monedas en el pozo. Si no lo cumple, vuelven' })
+  launch(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: LaunchDto) {
+    return this.challenges.launch(userId, id, dto);
+  }
+
+  @Post('challenges/:id/stakes') @Auth()
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  stake(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: StakeDto) {
+    return this.challenges.stake(userId, id, dto.coins);
+  }
+
+  @Post('challenges/:id/answer') @Auth() @HttpCode(200)
+  answer(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: AcceptDto) {
+    return this.challenges.answer(userId, id, dto.accept);
+  }
+
+  @Post('challenges/:id/finish') @Auth() @HttpCode(200)
+  finish(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: FinishDto) {
+    return this.challenges.finish(userId, id, dto.done);
+  }
+
+  @Get('challenges/me') @Auth()
+  @ApiOperation({ summary: 'Mi nivel: retos cumplidos y seguidores' })
+  me(@CurrentUser('id') userId: string) {
+    return this.challenges.creator(userId);
+  }
+
+  @Get('challenges/ventigo') @Auth()
+  @ApiOperation({ summary: 'Retos que publica Ventigo: premio según cuánta gente mire' })
+  platforms(@CurrentUser('id') userId: string) {
+    return this.challenges.platforms(userId);
+  }
+
+  @Post('challenges/ventigo/:id/take') @Auth() @HttpCode(200)
+  take(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.challenges.take(userId, id);
+  }
+
+  @Post('challenges/:id/start') @Auth() @HttpCode(200)
+  start(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: StartChallengeDto) {
+    return this.challenges.startPlatform(userId, id, dto.liveId);
+  }
+
+  @Post('admin/challenges') @Auth(UserRole.ADMIN)
+  create(@CurrentUser('id') actorId: string, @Body() dto: PlatformChallengeDto, @Ip() ip: string) {
+    return this.challenges.createPlatform(actorId, dto, ip);
+  }
+
+  @Post('admin/challenges/:id/close') @Auth(UserRole.ADMIN) @HttpCode(200)
+  close(@CurrentUser('id') actorId: string, @Param('id') id: string, @Ip() ip: string) {
+    return this.challenges.closePlatform(actorId, id, ip);
+  }
+
+  @Get('moderation/challenges') @Auth(UserRole.MODERATOR, UserRole.ADMIN)
+  reported() {
+    return this.challenges.reported();
+  }
+
+  @Post('moderation/challenges/:id/resolve') @Auth(UserRole.ADMIN) @HttpCode(200)
+  @ApiOperation({ summary: 'Anular un reto cumplido (mientras los puntos esperan) o descartar las denuncias. Auditado' })
+  resolve(@CurrentUser('id') actorId: string, @Param('id') id: string, @Body() dto: ResolveChallengeDto, @Ip() ip: string) {
+    return this.challenges.resolveReport(actorId, id, dto.cancel, dto.note, ip);
   }
 }
 
@@ -250,8 +332,8 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 
 @Module({
   imports: [AuthModule, CommerceModule],
-  controllers: [LiveController],
-  providers: [LiveService, WalletService, LiveGateway],
+  controllers: [LiveController, ChallengesController],
+  providers: [LiveService, WalletService, ChallengeService, LiveGateway],
   exports: [LiveService],
 })
 export class LiveModule {}

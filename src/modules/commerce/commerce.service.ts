@@ -7,7 +7,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { AppearanceDto, CheckoutDto, HoldDto, OrderStatusDto, ProductDto, ReceiptDto, ReviewDto, StoreDocumentsDto, StoreDto, StoreProfileDto, UpdateProductDto } from './dto';
-import { MAX_OWN_STORES, StoreAccessService } from './store-access';
+import { BRANCH_SELECT, DELIVERY, OPEN_BRANCHES, PAY_SELECT, branchCode, deliveryOf, payMethods, payTo, salePercent, syncTotals } from './branches';
+import { Access, MAX_OWN_STORES, StoreAccessService, inScope } from './store-access';
 import { median, orderCollections, profileError, profileOf, readableColor, storeFaqs } from './store-page';
 import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, holdMinutesOf, orderTotals } from './pricing';
 
@@ -16,14 +17,18 @@ type Tx = Prisma.TransactionClient;
 
 const PRODUCT_SELECT = {
   id: true, storeId: true, title: true, description: true, price: true, currency: true, stock: true, status: true, images: true, options: true,
-  variantGroups: true, variants: { select: { label: true, stock: true } }, collection: true,
+  variantGroups: true, variants: { select: { label: true, stock: true } }, collection: true, branchStock: { select: { branchId: true, label: true, stock: true } },
 } satisfies Prisma.ProductSelect;
 const STORE_PUBLIC = {
   id: true, name: true, slug: true, description: true, logoUrl: true, coverUrl: true, themeColor: true, verificationStatus: true, whatsappNumber: true,
   deliveryFee: true, deliveryArea: true, shippingFee: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.StoreSelect;
-const DELIVERY = { pickupAddress: true, deliveryFee: true, deliveryArea: true, shippingFee: true } satisfies Prisma.StoreSelect;
+/** Lo que quien compra necesita para elegir sucursal. Las de cobro propio sin configurar no salen: no pueden vender. */
+const BRANCH_PUBLIC = { branchPayments: true, ...PAY_SELECT, branches: { ...OPEN_BRANCHES, select: BRANCH_SELECT } } satisfies Prisma.StoreSelect;
+type BranchStore = Prisma.StoreGetPayload<{ select: typeof BRANCH_PUBLIC }>;
+const publicBranches = (s: BranchStore) =>
+  (s.branches ?? []).filter((b) => payMethods(payTo(s, b)).length).map((b) => ({ id: b.id, name: b.name, address: b.pickupAddress, hours: b.hours, salePercent: salePercent(b) }));
 const PAGE = { featuredProductIds: true, profile: true } satisfies Prisma.StoreSelect;
 const PAID = [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.FULFILLED];
 const LIMA_MS = -5 * 3600_000; // Perú no cambia de hora
@@ -40,10 +45,21 @@ const ORDER_SELECT = {
       product: { select: { images: true } }, review: { select: { rating: true, comment: true } },
     },
   },
-  store: { select: { id: true, name: true, slug: true, whatsappNumber: true, yapeNumber: true, plinNumber: true, ownerId: true, pickupAddress: true } },
+  store: { select: { id: true, name: true, slug: true, whatsappNumber: true, ownerId: true, branchPayments: true, ...PAY_SELECT, ...DELIVERY } },
+  branch: { select: BRANCH_SELECT },
   buyer: { select: { id: true, username: true, displayName: true } },
   paymentAttempts: { select: { id: true, status: true, evidenceUrl: true, externalReference: true, createdAt: true, reviewedAt: true }, orderBy: { createdAt: 'desc' } },
 } satisfies Prisma.OrderSelect;
+
+/** El pedido dice a dónde pagar y dónde recoger según su sucursal. store.* también: las apps anteriores leen de ahí. */
+function orderView({ store, branch, ...o }: Prisma.OrderGetPayload<{ select: typeof ORDER_SELECT }>) {
+  const pay = payTo(store, branch);
+  const { whatsappNumber, pickupAddress } = deliveryOf(store, branch);
+  return {
+    ...o, payTo: pay, branch: branch && { id: branch.id, name: branch.name },
+    store: { id: store.id, name: store.name, slug: store.slug, ownerId: store.ownerId, whatsappNumber, pickupAddress, yapeNumber: pay.yapeNumber, plinNumber: pay.plinNumber },
+  };
+}
 
 @Injectable()
 export class CommerceService implements OnModuleInit, OnModuleDestroy {
@@ -76,14 +92,15 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     if (!a) return null;
     const s = await this.prisma.store.findUnique({
       where: { id: a.storeId },
-      select: { ...STORE_PUBLIC, ...DELIVERY, ...PAGE, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true },
+      select: { ...STORE_PUBLIC, ...DELIVERY, ...PAGE, yapeNumber: true, plinNumber: true, status: true, ruc: true, selfieDocId: true, businessPhotoIds: true, verificationNote: true, branches: { ...OPEN_BRANCHES, select: { id: true, name: true } } },
     });
     if (!s) return null;
     // Los documentos son privados: a la tienda solo se le dice qué envió, no se le devuelven los archivos.
-    const { selfieDocId, businessPhotoIds, ...rest } = s;
+    const { selfieDocId, businessPhotoIds, branches, ...rest } = s;
     return {
       ...rest, profile: profileOf(s.profile), documents: { selfie: !!selfieDocId, businessPhotos: businessPhotoIds.length }, taps7d: await this.taps7d(s.id),
-      access: { role: a.role, permissions: a.perms, maxOfferPercent: a.maxOfferPercent, maxPrizePercent: a.maxPrizePercent },
+      access: { role: a.role, permissions: a.perms, maxOfferPercent: a.maxOfferPercent, maxPrizePercent: a.maxPrizePercent, branchIds: a.branchIds ?? [] },
+      branches: (branches ?? []).filter((b) => inScope(a, b.id)),
     };
   }
 
@@ -117,7 +134,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async saveStore(user: AuthUser, storeId: string | undefined, dto: StoreDto) {
     const a = await this.access.access(user.id, storeId);
     if (!a) return this.createStore(user, dto);
-    if (a.role === 'PRESENTER') throw new ForbiddenException('No puedes editar esta tienda');
+    if (a.role === 'PRESENTER' || a.branchIds?.length) throw new ForbiddenException('No puedes editar esta tienda');
     const current = await this.prisma.store.findUniqueOrThrow({ where: { id: a.storeId }, select: { yapeNumber: true, plinNumber: true } });
     const paysChange = (dto.yapeNumber ?? null) !== current.yapeNumber || (dto.plinNumber ?? null) !== current.plinNumber;
     if (paysChange) await this.access.require(user.id, a.storeId, 'PAYMENTS', { active: false });
@@ -145,10 +162,16 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async store(slugOrId: string, viewerId?: string): Promise<Record<string, any>> {
     const store = await this.prisma.store.findFirst({
       where: { OR: [{ slug: slugOrId }, { id: slugOrId }], status: StoreStatus.ACTIVE },
-      select: { ...STORE_PUBLIC, ...PAGE, pickupAddress: true, yapeNumber: true, plinNumber: true, createdAt: true },
+      select: { ...STORE_PUBLIC, ...PAGE, ...BRANCH_PUBLIC, pickupAddress: true, createdAt: true },
     });
     if (!store) throw new NotFoundException('Tienda no disponible');
-    const { featuredProductIds, profile: raw, pickupAddress, yapeNumber, plinNumber, createdAt, owner, ...pub } = store;
+    const { featuredProductIds, profile: raw, pickupAddress, createdAt, owner, ...more } = store;
+    const pub = withoutPay(more);
+    // Con cobro por sucursal, los medios de pago son los de cualquiera de ellas. Los números solo se ven en el pedido.
+    const payInfos = store.branches?.length ? store.branches.map((b) => payTo(store, b)) : [payTo(store, null)];
+    const pays = [...new Set(payInfos.flatMap(payMethods))];
+    const yapeNumber = payInfos.find((x) => x.yapeNumber)?.yapeNumber ?? null;
+    const plinNumber = payInfos.find((x) => x.plinNumber)?.plinNumber ?? null;
     const p = profileOf(raw);
     const [products, rating, sales, reviewed, followers, following, live] = await Promise.all([
       this.prisma.product.findMany({ where: { storeId: store.id, status: ProductStatus.ACTIVE }, orderBy: { createdAt: 'desc' }, select: PRODUCT_SELECT }),
@@ -172,7 +195,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       ...pub,
       owner: p.show.owner ? owner : { id: owner.id },
       pickup: !!pickupAddress,
-      pays: [yapeNumber && 'YAPE', plinNumber && 'PLIN'].filter(Boolean),
+      pays,
+      branches: publicBranches(store),
       rating: { average: rating._avg.rating, count: rating._count },
       products: items,
       featured: p.show.featured ? featuredProductIds.map((id) => byId.get(id)).filter(Boolean) : [],
@@ -259,9 +283,9 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: CATALOG_PAGE + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      select: { ...PRODUCT_SELECT, store: { select: { id: true, name: true, slug: true } } },
+      select: { ...PRODUCT_SELECT, store: { select: { id: true, name: true, slug: true, ...BRANCH_PUBLIC } } },
     });
-    const items = rows.slice(0, CATALOG_PAGE);
+    const items = rows.slice(0, CATALOG_PAGE).map(({ store: s, ...p }) => ({ ...p, store: { id: s.id, name: s.name, slug: s.slug, branches: publicBranches(s) } }));
     const ratings = await this.productRatings(items.map((p) => p.id));
     return { items: items.map((p) => ({ ...p, rating: ratings.get(p.id) ?? null })), nextCursor: rows.length > CATALOG_PAGE ? items.at(-1)!.id : null };
   }
@@ -368,31 +392,61 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createProduct(userId: string, store: string | undefined, dto: ProductDto) {
-    const { storeId } = await this.access.require(userId, store, 'PRODUCTS');
-    const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
+    const a = await this.access.require(userId, store, 'PRODUCTS');
+    if (a.branchIds?.length) throw new ForbiddenException(SCOPED_PRODUCTS);
+    const { storeId } = a;
+    const { imagePublicIds, photos, variantGroups, variants, branchStock, ...data } = dto;
     const v = buildVariants(variantGroups, variants);
-    return this.prisma.product.create({
-      data: {
-        ...data, storeId, status: dto.status ?? ProductStatus.ACTIVE,
-        images: (await this.photos(userId, photos ?? imagePublicIds)) ?? [],
-        options: v ? v.variants.map((x) => x.label) : cleanOptions(dto.options),
-        ...(v && { stock: v.stock, variantGroups: v.groups, variants: { create: v.variants } }),
-      },
-      select: PRODUCT_SELECT,
+    const images = (await this.photos(userId, photos ?? imagePublicIds)) ?? [];
+    return this.prisma.$transaction(async (tx) => {
+      const p = await tx.product.create({
+        data: {
+          ...data, storeId, status: dto.status ?? ProductStatus.ACTIVE, images,
+          options: v ? v.variants.map((x) => x.label) : cleanOptions(dto.options),
+          ...(v && { stock: v.stock, variantGroups: v.groups, variants: { create: v.variants } }),
+        },
+        select: { id: true },
+      });
+      // Con sucursales: lo que se repartió o, si la app no lo dijo, todo a la primera.
+      const first = await tx.storeBranch.findFirst({ ...OPEN_BRANCHES, where: { storeId, archivedAt: null }, select: { id: true } });
+      if (first) await this.setBranchStock(tx, a, p.id, branchStock ?? (v ? v.variants.map((x) => ({ branchId: first.id, ...x })) : [{ branchId: first.id, stock: dto.stock }]));
+      return tx.product.findUniqueOrThrow({ where: { id: p.id }, select: PRODUCT_SELECT });
     });
+  }
+
+  /** Cambia el stock de las sucursales que se envían y recalcula los totales del producto. */
+  private async setBranchStock(tx: Tx, a: Pick<Access, 'storeId' | 'branchIds'>, productId: string, rows: { branchId: string; label?: string; stock: number }[]) {
+    const open = new Set((await tx.storeBranch.findMany({ where: { storeId: a.storeId, archivedAt: null }, select: { id: true } })).map((b) => b.id));
+    if (rows.some((r) => !open.has(r.branchId))) throw new BadRequestException('Esa sucursal no es de esta tienda');
+    if (rows.some((r) => !inScope(a, r.branchId))) throw new ForbiddenException('Solo puedes cambiar el stock de tus sucursales');
+    const labels = (await tx.productVariant.findMany({ where: { productId }, select: { label: true } })).map((v) => v.label);
+    const valid = labels.length ? labels : [''];
+    await tx.branchStock.deleteMany({ where: { productId, label: { notIn: valid } } }); // combinaciones que ya no existen
+    for (const r of rows) {
+      const label = r.label ?? '';
+      if (!valid.includes(label)) throw new BadRequestException(`Esa combinación no existe: ${label || 'elige talla o color'}`);
+      await tx.branchStock.upsert({
+        where: { productId_branchId_label: { productId, branchId: r.branchId, label } },
+        create: { productId, branchId: r.branchId, label, stock: r.stock }, update: { stock: r.stock },
+      });
+    }
+    await syncTotals(tx, productId);
   }
 
   // variantGroups reemplaza todas las combinaciones (el stock que se envía es el disponible ahora); [] las quita.
   async updateProduct(userId: string, store: string | undefined, id: string, dto: UpdateProductDto) {
-    const { storeId } = await this.access.require(userId, store, 'PRODUCTS');
-    const { imagePublicIds, photos, variantGroups, variants, ...data } = dto;
+    const a = await this.access.require(userId, store, 'PRODUCTS');
+    const { storeId } = a;
+    const { imagePublicIds, photos, variantGroups, variants, branchStock, ...data } = dto;
+    // Un encargado de sucursal no toca el catálogo de la empresa: solo el stock de lo suyo.
+    if (a.branchIds?.length && Object.entries(dto).some(([k, x]) => k !== 'branchStock' && x !== undefined)) throw new ForbiddenException(SCOPED_PRODUCTS);
     const current = await this.prisma.product.findFirst({ where: { id, storeId }, select: { images: true } });
     if (!current) throw new NotFoundException('Producto no encontrado');
     const images = await this.photos(userId, photos ?? imagePublicIds, current.images);
     const v = variantGroups && buildVariants(variantGroups, variants);
     return this.prisma.$transaction(async (tx) => {
       if (variantGroups) await tx.productVariant.deleteMany({ where: { productId: id } });
-      return tx.product.update({
+      const p = await tx.product.update({
         where: { id },
         data: {
           ...data, ...(dto.options && { options: cleanOptions(dto.options) }), ...(images && { images }),
@@ -402,6 +456,10 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         },
         select: PRODUCT_SELECT,
       });
+      // Con sucursales manda el stock de cada una: un total enviado suelto (apps anteriores) no lo pisa.
+      if (!(await tx.storeBranch.count({ where: { storeId, archivedAt: null } }))) return p;
+      await this.setBranchStock(tx, a, id, branchStock ?? []);
+      return tx.product.findUniqueOrThrow({ where: { id }, select: PRODUCT_SELECT });
     });
   }
 
@@ -416,10 +474,10 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   async product(id: string) {
     const p = await this.prisma.product.findFirst({
       where: { id, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
-      select: { ...PRODUCT_SELECT, store: { select: STORE_PUBLIC } },
+      select: { ...PRODUCT_SELECT, store: { select: { ...STORE_PUBLIC, ...BRANCH_PUBLIC } } },
     });
     if (!p) throw new NotFoundException('Producto no disponible');
-    return p;
+    return { ...p, store: { ...withoutPay(p.store), branches: publicBranches(p.store) } };
   }
 
   // ---------- Separados ----------
@@ -430,13 +488,19 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.$transaction(async (tx) => {
       const p = await tx.product.findFirst({
         where: { id: dto.productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
-        select: { id: true, price: true, storeId: true, options: true, _count: { select: { variants: true } } },
+        select: { id: true, price: true, storeId: true, options: true, store: { select: BRANCH_PUBLIC }, _count: { select: { variants: true } } },
       });
       if (!p) throw new NotFoundException('Producto no disponible');
-      if (await this.access.isTeam(userId, p.storeId)) throw new BadRequestException('No puedes separar productos de tu propia tienda');
+      if (await this.access.isTeam(userId, p.storeId)) throw new BadRequestException({ code: 'OWN_PRODUCT', message: 'Este producto es de tu tienda, por eso no puedes separarlo. Para probar la compra, entra con otra cuenta' });
       if (p.options.length && !p.options.includes(dto.option ?? '')) throw new BadRequestException({ code: 'OPTION_REQUIRED', message: 'Elige una opción' });
       const active = await tx.hold.count({ where: { userId, status: HoldStatus.ACTIVE } });
       if (active >= MAX_ACTIVE_HOLDS) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
+
+      const live = dto.liveSessionId
+        ? await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE }, select: { id: true, settings: true, storeId: true, sellers: { where: { removedAt: null }, select: { storeId: true, branchId: true } } } })
+        : null;
+      const spot = live && liveSpot(live, p.storeId, p.store?.branches ?? []);
+      const branch = await this.takeBranch(tx, p, dto, spot?.branches);
 
       // Con variantes baja primero la combinación elegida, y luego el total del producto (siempre se mueven juntos).
       if (p._count.variants) {
@@ -450,25 +514,48 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       let offerId: string | null = null;
       let liveSessionId: string | null = null;
       let minutes = HOLD_MINUTES;
-      if (dto.liveSessionId) {
-        const live = await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE, storeId: p.storeId }, select: { id: true, settings: true } });
-        liveSessionId = live?.id ?? null;
-        if (live) minutes = holdMinutesOf(live.settings);
-        const offer = live && await tx.liveOffer.findFirst({ where: { liveSessionId: live.id, productId: p.id, endsAt: { gt: new Date() }, unitsLeft: { gt: 0 } }, select: { id: true, percent: true } });
+      const sale = salePercent(branch);
+      if (sale) unitPrice = discounted(p.price, sale);
+      if (live && spot) {
+        liveSessionId = live.id;
+        minutes = holdMinutesOf(live.settings);
+        const offer = await tx.liveOffer.findFirst({ where: { liveSessionId: live.id, productId: p.id, endsAt: { gt: new Date() }, unitsLeft: { gt: 0 } }, select: { id: true, percent: true } });
         // La unidad de la oferta se descuenta de forma atómica: si otra persona ganó la última, se separa a precio normal.
-        if (offer && (await tx.liveOffer.updateMany({ where: { id: offer.id, unitsLeft: { gt: 0 } }, data: { unitsLeft: { decrement: 1 } } })).count) {
+        // Si el descuento de la sucursal ya es igual o mejor, la oferta no se gasta.
+        if (offer && offer.percent > sale && (await tx.liveOffer.updateMany({ where: { id: offer.id, unitsLeft: { gt: 0 } }, data: { unitsLeft: { decrement: 1 } } })).count) {
           unitPrice = discounted(p.price, offer.percent);
           offerId = offer.id;
         }
       }
       return tx.hold.create({
-        data: { userId, productId: p.id, storeId: p.storeId, option: dto.option || null, unitPrice, offerId, liveSessionId, expiresAt: new Date(Date.now() + minutes * 60_000) },
+        data: { userId, productId: p.id, storeId: p.storeId, branchId: branch?.id ?? null, option: dto.option || null, unitPrice, offerId, liveSessionId, expiresAt: new Date(Date.now() + minutes * 60_000) },
         select: { id: true, unitPrice: true, expiresAt: true, offerId: true },
       });
     });
   }
 
-  // Separados agrupados por tienda, con el cupón que se aplicaría y el total. Lo que ve la pantalla "Separados".
+  /**
+   * De qué sucursal sale la unidad: la elegida o la primera que tenga. null = empresa sin sucursales.
+   * El descuento de stock va condicionado (stock > 0): dos personas no se llevan la misma unidad.
+   */
+  private async takeBranch(
+    tx: Tx, p: { id: string; store?: BranchStore | null; _count: { variants: number } }, dto: { branchId?: string; option?: string }, only?: BranchStore['branches'],
+  ) {
+    const open = p.store?.branches ?? [];
+    if (!open.length) return null;
+    const asked = (only ?? open).filter((b) => !dto.branchId || b.id === dto.branchId);
+    if (!asked.length) throw new NotFoundException('Esa sucursal no está disponible');
+    const ready = asked.filter((b) => payMethods(payTo(p.store!, b)).length);
+    if (!ready.length) throw new BadRequestException({ code: 'BRANCH_NO_PAYMENT', message: 'Esta sucursal aún no configuró cómo cobrar' });
+    const label = p._count.variants ? dto.option ?? '' : '';
+    for (const b of ready) {
+      const { count } = await tx.branchStock.updateMany({ where: { productId: p.id, branchId: b.id, label, stock: { gt: 0 } }, data: { stock: { decrement: 1 } } });
+      if (count) return b;
+    }
+    throw new ConflictException({ code: 'SOLD_OUT', message: label ? `Se agotó ${label}` : 'Se agotó' });
+  }
+
+  // Separados agrupados por quien cobra (tienda o sucursal), con el cupón que se aplicaría y el total. Lo que ve la pantalla "Separados".
   async myHolds(userId: string) {
     const now = new Date();
     const holds = await this.prisma.hold.findMany({
@@ -477,18 +564,29 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true, option: true, unitPrice: true, offerId: true, expiresAt: true,
         product: { select: { id: true, title: true, images: true, currency: true, price: true } },
-        store: { select: { id: true, name: true, slug: true, yapeNumber: true, plinNumber: true, whatsappNumber: true, ...DELIVERY } },
+        store: { select: { id: true, name: true, slug: true, whatsappNumber: true, branchPayments: true, ...PAY_SELECT, ...DELIVERY } },
+        branch: { select: BRANCH_SELECT },
       },
     });
     const coupons = await this.prisma.coupon.findMany({ where: { userId, usedAt: null, expiresAt: { gt: now } }, orderBy: { percent: 'desc' }, select: { id: true, storeId: true, percent: true, expiresAt: true } });
-    const byStore = new Map<string, { store: (typeof holds)[number]['store']; holds: typeof holds }>();
+    const groups = new Map<string, typeof holds>();
     for (const h of holds) {
-      if (!byStore.has(h.store.id)) byStore.set(h.store.id, { store: h.store, holds: [] });
-      byStore.get(h.store.id)!.holds.push(h);
+      const k = h.branch?.id ?? h.store.id;
+      groups.set(k, [...(groups.get(k) ?? []), h]);
     }
-    return [...byStore.values()].map(({ store, holds }) => {
-      const coupon = coupons.find((c) => c.storeId === store.id) ?? null;
-      return { store, holds, coupon, currency: holds[0].product.currency, ...orderTotals(holds, coupon?.percent) };
+    return [...groups.values()].map((hs) => {
+      const { store: s, branch } = hs[0];
+      const pay = payTo(s, branch);
+      const coupon = coupons.find((c) => c.storeId === s.id) ?? null;
+      const lines = hs.map(({ store: _s, branch: _b, ...h }) => ({ ...h, store: { id: s.id, name: s.name } }));
+      return {
+        // store.* ya trae el cobro y las entregas de la sucursal: las apps anteriores leen de ahí.
+        store: { id: s.id, name: s.name, slug: s.slug, yapeNumber: pay.yapeNumber, plinNumber: pay.plinNumber, ...deliveryOf(s, branch) },
+        branch: branch && { id: branch.id, name: branch.name },
+        methods: payMethods(pay),
+        hasCode: !!(branch?.couponCode && branch.couponAmount),
+        holds: lines, coupon, currency: hs[0].product.currency, ...orderTotals(hs, coupon?.percent),
+      };
     });
   }
 
@@ -506,29 +604,36 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   // perdería una unidad; Product.stock es la suma de sus tallas, así que no pasa mientras se muevan juntos.
   async holdNow(a: {
     userId: string; liveId: string; productId: string; storeId: string; option: string | null; hasVariants: boolean;
-    price: Prisma.Decimal; offer: { id: string; percent: number } | null; minutes: number;
+    price: Prisma.Decimal; offer: { id: string; percent: number } | null; minutes: number; branchId?: string | null; sale?: number;
   }) {
     const id = `h${randomBytes(12).toString('hex')}`;
-    const offerPrice = a.offer ? discounted(a.price, a.offer.percent) : a.price;
+    const branchId = a.branchId ?? null;
+    const basePrice = a.sale ? discounted(a.price, a.sale) : a.price;
+    const offer = a.offer && a.offer.percent > (a.sale ?? 0) ? a.offer : null; // no se gasta una oferta que no mejora el precio
+    const offerPrice = offer ? discounted(a.price, offer.percent) : basePrice;
     const rows = await this.prisma.$queryRaw<
       { id: string; unitPrice: Prisma.Decimal; expiresAt: Date; offerId: string | null; stock: number; offerUnitsLeft: number | null }[]
     >`
-      WITH v AS (
+      WITH b AS (
+        UPDATE branch_stock SET stock = stock - 1
+        WHERE "productId" = ${a.productId} AND "branchId" = ${branchId} AND label = ${a.hasVariants ? a.option : ''} AND stock > 0
+        RETURNING 1
+      ), v AS (
         UPDATE product_variants SET stock = stock - 1
-        WHERE ${a.hasVariants} AND "productId" = ${a.productId} AND label = ${a.option} AND stock > 0
+        WHERE ${a.hasVariants} AND "productId" = ${a.productId} AND label = ${a.option} AND stock > 0 AND (${branchId}::text IS NULL OR EXISTS (SELECT 1 FROM b))
         RETURNING 1
       ), p AS (
         UPDATE products SET stock = stock - 1
-        WHERE id = ${a.productId} AND stock > 0 AND (NOT ${a.hasVariants} OR EXISTS (SELECT 1 FROM v))
+        WHERE id = ${a.productId} AND stock > 0 AND (NOT ${a.hasVariants} OR EXISTS (SELECT 1 FROM v)) AND (${branchId}::text IS NULL OR EXISTS (SELECT 1 FROM b))
         RETURNING stock
       ), o AS (
         UPDATE live_offers SET "unitsLeft" = "unitsLeft" - 1
-        WHERE id = ${a.offer?.id ?? null} AND "unitsLeft" > 0 AND "endsAt" > (now() AT TIME ZONE 'UTC') AND EXISTS (SELECT 1 FROM p)
+        WHERE id = ${offer?.id ?? null} AND "unitsLeft" > 0 AND "endsAt" > (now() AT TIME ZONE 'UTC') AND EXISTS (SELECT 1 FROM p)
         RETURNING id, "unitsLeft"
       ), ins AS (
-        INSERT INTO holds (id, "userId", "productId", "storeId", option, "unitPrice", "liveSessionId", "offerId", "expiresAt", "createdAt")
-        SELECT ${id}, ${a.userId}, ${a.productId}, ${a.storeId}, ${a.option},
-          CASE WHEN EXISTS (SELECT 1 FROM o) THEN ${offerPrice.toString()}::numeric ELSE ${a.price.toString()}::numeric END,
+        INSERT INTO holds (id, "userId", "productId", "storeId", "branchId", option, "unitPrice", "liveSessionId", "offerId", "expiresAt", "createdAt")
+        SELECT ${id}, ${a.userId}, ${a.productId}, ${a.storeId}, ${branchId}, ${a.option},
+          CASE WHEN EXISTS (SELECT 1 FROM o) THEN ${offerPrice.toString()}::numeric ELSE ${basePrice.toString()}::numeric END,
           ${a.liveId}, (SELECT id FROM o), (now() AT TIME ZONE 'UTC') + make_interval(mins => ${a.minutes}::int), now() AT TIME ZONE 'UTC'
         FROM p
         RETURNING id, "unitPrice", "expiresAt", "offerId"
@@ -543,8 +648,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   private async releaseHold(tx: Tx, id: string, to: HoldStatus) {
     const { count } = await tx.hold.updateMany({ where: { id, status: HoldStatus.ACTIVE }, data: { status: to } });
     if (!count) return;
-    const h = await tx.hold.findUniqueOrThrow({ where: { id }, select: { productId: true, offerId: true, option: true } });
-    await this.restock(tx, h.productId, h.option, 1);
+    const h = await tx.hold.findUniqueOrThrow({ where: { id }, select: { productId: true, offerId: true, option: true, branchId: true, store: { select: { branches: { ...OPEN_BRANCHES, select: { id: true } } } } } });
+    await this.restock(tx, h.productId, h.option, 1, h.store?.branches ?? [], h.branchId);
     if (h.offerId) await tx.liveOffer.updateMany({ where: { id: h.offerId, endsAt: { gt: new Date() } }, data: { unitsLeft: { increment: 1 } } });
   }
 
@@ -554,30 +659,41 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   // y la tienda lo confirma al ver el comprobante. La misma clave de idempotencia devuelve el mismo pedido.
   async checkout(userId: string, dto: CheckoutDto) {
     const existing = await this.prisma.order.findUnique({ where: { buyerId_idempotencyKey: { buyerId: userId, idempotencyKey: dto.idempotencyKey } }, select: ORDER_SELECT });
-    if (existing) return existing;
+    if (existing) return orderView(existing);
     const store = await this.prisma.store.findFirst({
       where: { id: dto.storeId, status: StoreStatus.ACTIVE },
-      select: { id: true, yapeNumber: true, plinNumber: true, ownerId: true, pickupAddress: true, deliveryFee: true, shippingFee: true },
+      select: { id: true, branchPayments: true, whatsappNumber: true, ...PAY_SELECT, ...DELIVERY },
     });
     if (!store) throw new NotFoundException('Tienda no disponible');
-    const fee = deliveryCharge(store, dto.delivery?.method);
-    if ((dto.method === PaymentMethod.YAPE && !store.yapeNumber) || (dto.method === PaymentMethod.PLIN && !store.plinNumber)) {
+    const now = new Date();
+    const mine = { userId, storeId: store.id, status: HoldStatus.ACTIVE, expiresAt: { gt: now } };
+    const oldest = dto.branchId ? null : await this.prisma.hold.findFirst({ where: mine, orderBy: { createdAt: 'asc' }, select: { branchId: true } });
+    const branchId = dto.branchId ?? oldest?.branchId ?? null;
+    const branch = branchId ? await this.prisma.storeBranch.findFirst({ where: { id: branchId, storeId: store.id }, select: BRANCH_SELECT }) : null;
+    if (branchId && !branch) throw new NotFoundException('Sucursal no disponible');
+    const fee = deliveryCharge(deliveryOf(store, branch), dto.delivery?.method);
+    if (!payMethods(payTo(store, branch)).includes(dto.method)) {
       throw new BadRequestException({ code: 'METHOD_UNAVAILABLE', message: 'Esta tienda no recibe pagos por ese medio' });
     }
-    const now = new Date();
     const order = await this.prisma.$transaction(async (tx) => {
       const holds = await tx.hold.findMany({
-        where: { userId, storeId: store.id, status: HoldStatus.ACTIVE, expiresAt: { gt: now } },
+        where: { ...mine, branchId },
         select: { id: true, productId: true, option: true, unitPrice: true, offerId: true, liveSessionId: true, product: { select: { title: true, currency: true } } },
       });
       if (!holds.length) throw new BadRequestException({ code: 'NO_HOLDS', message: 'Tus separados de esta tienda vencieron' });
       const claimed = await tx.hold.updateMany({ where: { id: { in: holds.map((h) => h.id) }, status: HoldStatus.ACTIVE }, data: { status: HoldStatus.ORDERED } });
       if (claimed.count !== holds.length) throw new ConflictException({ code: 'HOLDS_CHANGED', message: 'Tus separados cambiaron. Intenta de nuevo' });
-      const coupon = await tx.coupon.findFirst({ where: { userId, storeId: store.id, usedAt: null, expiresAt: { gt: now } }, orderBy: { percent: 'desc' }, select: { id: true, percent: true } });
+      // El código que escribió reemplaza al cupón de la trivia (no se suman): así el de la trivia le queda para otra compra.
+      const code = dto.couponCode?.trim();
+      const coupon = code ? null : await tx.coupon.findFirst({ where: { userId, storeId: store.id, usedAt: null, expiresAt: { gt: now } }, orderBy: { percent: 'desc' }, select: { id: true, percent: true } });
       const t = orderTotals(holds, coupon?.percent);
+      if (code) {
+        t.discount = branchCode(branch, code, t.subtotal);
+        t.total = t.subtotal.sub(t.discount);
+      }
       const o = await tx.order.create({
         data: {
-          buyerId: userId, storeId: store.id, paymentMethod: dto.method, currency: holds[0].product.currency,
+          buyerId: userId, storeId: store.id, branchId, paymentMethod: dto.method, currency: holds[0].product.currency,
           subtotal: t.subtotal, discount: t.discount, total: t.total.add(fee), buyerNote: dto.note, idempotencyKey: dto.idempotencyKey,
           deliveryMethod: dto.delivery?.method, shippingFee: fee,
           ...(dto.delivery?.address && dto.delivery.method !== 'PICKUP' && { shippingAddress: { ...dto.delivery.address } }),
@@ -595,14 +711,14 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const same = dup && (await this.prisma.order.findUnique({ where: { buyerId_idempotencyKey: { buyerId: userId, idempotencyKey: dto.idempotencyKey } }, select: { id: true } }));
       if (same) return same;
       throw e;
-    }).then((o) => this.prisma.order.findUniqueOrThrow({ where: { id: o.id }, select: ORDER_SELECT }));
-    await this.notifyStore(store.id, { orderId: order.id, status: order.status });
+    }).then((o) => this.prisma.order.findUniqueOrThrow({ where: { id: o.id }, select: ORDER_SELECT })).then(orderView);
+    await this.notifyStore(store.id, branchId, { orderId: order.id, status: order.status });
     return order;
   }
 
   // Comprobante del Yape/Plin. "En revisión" no es "pagado": lo confirma la tienda.
   async submitReceipt(userId: string, orderId: string, dto: ReceiptDto) {
-    const order = await this.prisma.order.findFirst({ where: { id: orderId, buyerId: userId }, select: { id: true, status: true, total: true, currency: true, paymentMethod: true, storeId: true } });
+    const order = await this.prisma.order.findFirst({ where: { id: orderId, buyerId: userId }, select: { id: true, status: true, total: true, currency: true, paymentMethod: true, storeId: true, branchId: true } });
     if (!order) throw new NotFoundException('Pedido no encontrado');
     if (order.status !== OrderStatus.PENDING_PAYMENT) throw new ConflictException({ code: 'ORDER_NOT_PAYABLE', message: 'Este pedido ya no espera pago' });
     const file = await this.cloudinary.verifyUpload(userId, 'receipt', dto.receiptPublicId);
@@ -617,34 +733,35 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
         },
       });
     });
-    await this.notifyStore(order.storeId, { orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW });
+    await this.notifyStore(order.storeId, order.branchId, { orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW });
     return this.order(userId, orderId);
   }
 
-  myOrders(userId: string) {
-    return this.prisma.order.findMany({ where: { buyerId: userId }, orderBy: { createdAt: 'desc' }, take: 50, select: ORDER_SELECT });
+  async myOrders(userId: string) {
+    return (await this.prisma.order.findMany({ where: { buyerId: userId }, orderBy: { createdAt: 'desc' }, take: 50, select: ORDER_SELECT })).map(orderView);
   }
 
   async storeOrders(userId: string, store: string | undefined, status?: OrderStatus) {
-    const { storeId } = await this.access.require(userId, store, 'ORDERS', { active: false });
-    return this.prisma.order.findMany({ where: { storeId, ...(status && { status }) }, orderBy: { createdAt: 'desc' }, take: 100, select: ORDER_SELECT });
+    const { storeId, branchIds } = await this.access.require(userId, store, 'ORDERS', { active: false });
+    const where = { storeId, ...(branchIds?.length && { branchId: { in: branchIds } }), ...(status && { status }) };
+    return (await this.prisma.order.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100, select: ORDER_SELECT })).map(orderView);
   }
 
   async order(userId: string, id: string) {
     const o = await this.prisma.order.findUnique({ where: { id }, select: ORDER_SELECT });
-    if (!o || (o.buyer.id !== userId && !(await this.canOrders(userId, o.store.id)))) throw new NotFoundException('Pedido no encontrado');
-    return o;
+    if (!o || (o.buyer.id !== userId && !(await this.canOrders(userId, o.store.id, o.branch?.id ?? null)))) throw new NotFoundException('Pedido no encontrado');
+    return orderView(o);
   }
 
-  // La dueña o un administrador con permiso de pedidos.
-  private async canOrders(userId: string, storeId: string) {
-    return this.access.require(userId, storeId, 'ORDERS', { active: false }).then(() => true, () => false);
+  // La dueña o un administrador con permiso de pedidos (en esa sucursal).
+  private async canOrders(userId: string, storeId: string, branchId: string | null) {
+    return this.access.require(userId, storeId, 'ORDERS', { active: false }).then((a) => inScope(a, branchId), () => false);
   }
 
   /** Pedido de una tienda que esta persona atiende; si no puede, «no encontrado» (no se revela que existe). */
   private async storeOrder(userId: string, orderId: string) {
-    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { id: true, buyerId: true, status: true, storeId: true } });
-    if (!o || !(await this.canOrders(userId, o.storeId))) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { id: true, buyerId: true, status: true, storeId: true, branchId: true } });
+    if (!o || !(await this.canOrders(userId, o.storeId, o.branchId))) throw new NotFoundException('Pedido no encontrado');
     return o;
   }
 
@@ -686,8 +803,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
 
   // Cancela antes del pago (comprador o tienda): el stock vuelve y el cupón queda libre si sigue vigente.
   async cancel(userId: string, orderId: string) {
-    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { buyerId: true, storeId: true } });
-    if (!o || (o.buyerId !== userId && !(await this.canOrders(userId, o.storeId)))) throw new NotFoundException('Pedido no encontrado');
+    const o = await this.prisma.order.findUnique({ where: { id: orderId }, select: { buyerId: true, storeId: true, branchId: true } });
+    if (!o || (o.buyerId !== userId && !(await this.canOrders(userId, o.storeId, o.branchId)))) throw new NotFoundException('Pedido no encontrado');
     const done = await this.prisma.$transaction((tx) => this.cancelOrderTx(tx, orderId, OrderStatus.PENDING_PAYMENT));
     if (!done) throw new ConflictException('Solo se cancelan pedidos que aún no se pagaron');
     return this.order(userId, orderId);
@@ -696,28 +813,58 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
   private async cancelOrderTx(tx: Tx, id: string, from: OrderStatus) {
     const { count } = await tx.order.updateMany({ where: { id, status: from }, data: { status: OrderStatus.CANCELLED } });
     if (!count) return false;
-    const items = await tx.orderItem.findMany({ where: { orderId: id }, select: { productId: true, quantity: true, option: true } });
-    for (const i of items) await this.restock(tx, i.productId, i.option, i.quantity);
+    const o = await tx.order.findUniqueOrThrow({
+      where: { id },
+      select: { branchId: true, store: { select: { branches: { ...OPEN_BRANCHES, select: { id: true } } } }, items: { select: { productId: true, quantity: true, option: true } } },
+    });
+    for (const i of o.items) await this.restock(tx, i.productId, i.option, i.quantity, o.store.branches, o.branchId);
     await tx.coupon.updateMany({ where: { orderId: id }, data: { usedAt: null, orderId: null } });
     return true;
   }
 
   // Devuelve unidades a su variante y al total. Si esa combinación ya no existe (la tienda rehízo sus variantes), no se repone.
-  private async restock(tx: Tx, productId: string, option: string | null, qty: number) {
-    if (option) {
-      const { count } = await tx.productVariant.updateMany({ where: { productId, label: option }, data: { stock: { increment: qty } } });
-      if (!count && (await tx.productVariant.count({ where: { productId } }))) return;
+  // Con sucursales vuelve a la suya; si ya cerró (o el separado es de antes), a la más antigua.
+  private async restock(tx: Tx, productId: string, option: string | null, qty: number, open: { id: string }[], branchId: string | null) {
+    const label = option && (await tx.productVariant.count({ where: { productId } })) ? option : '';
+    if (label && !(await tx.productVariant.count({ where: { productId, label } }))) return;
+    const to = (open.find((b) => b.id === branchId) ?? open[0])?.id;
+    if (to) {
+      await tx.branchStock.upsert({
+        where: { productId_branchId_label: { productId, branchId: to, label } },
+        create: { productId, branchId: to, label, stock: qty }, update: { stock: { increment: qty } },
+      });
     }
+    if (label) await tx.productVariant.updateMany({ where: { productId, label }, data: { stock: { increment: qty } } });
     await tx.product.update({ where: { id: productId }, data: { stock: { increment: qty } } });
   }
 
-  private async notifyStore(storeId: string, payload: Prisma.InputJsonObject) {
-    for (const id of await this.access.orderPeople(storeId)) await this.notify(id, payload);
+  private async notifyStore(storeId: string, branchId: string | null, payload: Prisma.InputJsonObject) {
+    for (const id of await this.access.orderPeople(storeId, branchId)) await this.notify(id, payload);
   }
 
   private notify(userId: string, payload: Prisma.InputJsonObject) {
     return this.prisma.notification.create({ data: { userId, type: NotificationType.ORDER_UPDATED, payload } }).catch((e) => this.log.warn(e));
   }
+}
+
+const SCOPED_PRODUCTS = 'Llevas solo algunas sucursales: puedes cambiar su stock, no el catálogo de la empresa';
+
+/** Quita de una tienda pública los números de cobro y las sucursales completas (van aparte, con publicBranches). */
+function withoutPay<T extends BranchStore>(s: T) {
+  const { branches: _b, branchPayments: _bp, yapeNumber: _1, yapeName: _2, plinNumber: _3, plinName: _4, bankName: _5, bankAccount: _6, bankHolder: _7, ...rest } = s;
+  return rest;
+}
+
+type LiveShops = { storeId: string | null; sellers?: { storeId: string; branchId: string | null }[] };
+/**
+ * ¿Esta tienda vende en este LIVE, y con qué sucursales? null = no vende. Un LIVE sin lista de vendedores es de su
+ * tienda; un vendedor sin sucursal vende con todas las de su empresa.
+ */
+export function liveSpot<B extends { id: string }>(live: LiveShops, storeId: string, branches: B[]): { branches: B[] } | null {
+  const rows = live.sellers?.length ? live.sellers : live.storeId ? [{ storeId: live.storeId, branchId: null }] : [];
+  const here = rows.filter((r) => r.storeId === storeId);
+  if (!here.length) return null;
+  return { branches: here.some((r) => !r.branchId) ? branches : branches.filter((b) => here.some((r) => r.branchId === b.id)) };
 }
 
 export const slugify = (s: string) =>

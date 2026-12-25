@@ -8,16 +8,17 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
 import { CommerceService } from './commerce.service';
+import { BranchService } from './branches';
 import { StoreAccessService } from './store-access';
 import { StoreId } from './store-id.decorator';
 import {
-  AppearanceDto, CatalogQuery, CheckoutDto, HoldDto, InviteMemberDto, MemberDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, StoreProfileDto, TapDto, UpdateProductDto, VerificationDto,
+  AppearanceDto, CatalogQuery, CheckoutDto, CreateBranchDto, PaymentsDto, UpdateBranchDto, HoldDto, InviteMemberDto, MemberDto, OrderStatusDto, OrdersQuery, ProductDto, ReceiptDto, ReviewDto, ReviewPaymentDto, StoreDocumentsDto, StoreDto, StoreProfileDto, TapDto, UpdateProductDto, VerificationDto,
 } from './dto';
 
 @ApiTags('Tiendas')
 @Controller()
 class StoresController {
-  constructor(private readonly commerce: CommerceService, private readonly access: StoreAccessService) {}
+  constructor(private readonly commerce: CommerceService, private readonly access: StoreAccessService, private readonly branches: BranchService) {}
 
   // «me» = la tienda elegida en la app (cabecera X-Store-Id) o, sin ella, la primera propia.
   @Get('stores/me') @Auth()
@@ -41,6 +42,42 @@ class StoresController {
   @ApiOperation({ summary: 'Abrir otra tienda (hasta 5 por persona)' })
   createStore(@CurrentUser() user: AuthUser, @Body() dto: StoreDto) {
     return this.commerce.createStore(user, dto);
+  }
+
+  // ---------- Sucursales y cobros ----------
+
+  @Get('stores/sellers') @Auth()
+  @ApiOperation({ summary: '«¿Quién vende en este LIVE?»: tiendas y sucursales con las que puedo transmitir, y qué le falta a cada una' })
+  sellers(@CurrentUser('id') userId: string) {
+    return this.branches.sellers(userId);
+  }
+
+  @Get('stores/me/branches') @Auth()
+  listBranches(@CurrentUser('id') userId: string, @StoreId() storeId?: string) {
+    return this.branches.list(userId, storeId);
+  }
+
+  @Post('stores/me/branches') @Auth()
+  @ApiOperation({ summary: 'Abrir una sucursal (solo la dueña). La primera se queda con el stock que ya había' })
+  createBranch(@CurrentUser('id') userId: string, @Body() dto: CreateBranchDto, @StoreId() storeId?: string) {
+    return this.branches.create(userId, storeId, dto);
+  }
+
+  @Patch('stores/me/branches/:branchId') @Auth()
+  updateBranch(@CurrentUser('id') userId: string, @Param('branchId') id: string, @Body() dto: UpdateBranchDto, @StoreId() storeId?: string) {
+    return this.branches.update(userId, storeId, id, dto);
+  }
+
+  @Delete('stores/me/branches/:branchId') @Auth()
+  @ApiOperation({ summary: 'Cerrar una sucursal: su stock pasa a la más antigua que quede' })
+  closeBranch(@CurrentUser('id') userId: string, @Param('branchId') id: string, @StoreId() storeId?: string) {
+    return this.branches.archive(userId, storeId, id);
+  }
+
+  @Put('stores/me/payments') @Auth()
+  @ApiOperation({ summary: 'Yape, Plin y transferencia de la empresa, y si cada sucursal cobra aparte' })
+  savePayments(@CurrentUser('id') userId: string, @Body() dto: PaymentsDto, @StoreId() storeId?: string) {
+    return this.branches.savePayments(userId, storeId, dto);
   }
 
   @Get('stores/me/team') @Auth()
@@ -253,7 +290,7 @@ class AdminStoresController {
 @Module({
   imports: [MediaModule],
   controllers: [StoresController, OrdersController, AdminStoresController],
-  providers: [CommerceService, StoreAccessService],
+  providers: [CommerceService, StoreAccessService, BranchService],
   exports: [CommerceService, StoreAccessService],
 })
 export class CommerceModule {}

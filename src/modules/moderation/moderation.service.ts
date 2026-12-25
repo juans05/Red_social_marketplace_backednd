@@ -25,7 +25,7 @@ export class ModerationService {
 
   async report(user: AuthUser, dto: CreateReportDto) {
     if (dto.targetType === ReportTargetType.DIRECT_MESSAGE) return this.reportMessage(user.id, dto);
-    if (dto.targetType === ReportTargetType.LIVE || dto.targetType === ReportTargetType.PRODUCT) return this.reportListing(user, dto);
+    if (dto.targetType === ReportTargetType.LIVE || dto.targetType === ReportTargetType.PRODUCT || dto.targetType === ReportTargetType.CHALLENGE) return this.reportListing(user, dto);
     // Cuentas verificadas: una denuncia puede ocultar contenido, no se permite desde cuentas desechables.
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para denunciar' });
     const video = await this.prisma.video.findFirst({
@@ -243,10 +243,13 @@ export class ModerationService {
   private async reportListing(user: AuthUser, dto: CreateReportDto) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para denunciar' });
     const live = dto.targetType === ReportTargetType.LIVE;
-    const ownerId = live
+    const challenge = dto.targetType === ReportTargetType.CHALLENGE;
+    const ownerId = challenge
+      ? (await this.prisma.challenge.findUnique({ where: { id: dto.targetId }, select: { hostId: true } }))?.hostId
+      : live
       ? (await this.prisma.liveSession.findUnique({ where: { id: dto.targetId }, select: { hostId: true } }))?.hostId
       : (await this.prisma.product.findFirst({ where: { id: dto.targetId, status: ProductStatus.ACTIVE }, select: { store: { select: { ownerId: true } } } }))?.store.ownerId;
-    if (!ownerId) throw new NotFoundException(live ? 'LIVE no disponible' : 'Producto no disponible');
+    if (!ownerId) throw new NotFoundException(challenge ? 'Reto no disponible' : live ? 'LIVE no disponible' : 'Producto no disponible');
     if (ownerId === user.id) throw new BadRequestException('No puedes denunciar tu propio contenido');
     try {
       await this.prisma.report.create({

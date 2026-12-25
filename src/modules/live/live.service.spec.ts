@@ -215,3 +215,21 @@ describe('LiveService: falta de la tienda', () => {
     await expect(s.create(user, { title: 'Feria', mode: 'COMMERCE', storeId: 's1' } as any)).rejects.toMatchObject({ response: { code: 'STORE_LIVE_STRIKE' } });
   });
 });
+
+describe('LiveService: falta que llega con el LIVE ya creado', () => {
+  it('no deja empezar y corta los LIVE de la tienda en curso', async () => {
+    const live = { id: 'l2', hostId: 'pres', status: LiveStatus.CREATED, mode: 'COMMERCE', storeId: 's1' };
+    const p: any = {
+      liveSession: { findFirst: async () => live, findMany: async () => [live] },
+      moderationAction: { findFirst: async ({ where }: any) => (where.targetUserId === 'duena' ? { createdAt: new Date() } : null) },
+      $transaction: jest.fn(),
+    };
+    const a = { storeId: 's1', ownerId: 'duena', status: 'ACTIVE', role: 'PRESENTER', perms: [] };
+    const s = new LiveService(p, config({}) as any, {} as any, { require: async () => a, access: async () => a } as any);
+    await expect(s.start('pres', 'l2')).rejects.toMatchObject({ response: { code: 'STORE_LIVE_STRIKE' } });
+    expect(p.$transaction).not.toHaveBeenCalled();
+    const end = jest.spyOn(s, 'end').mockResolvedValue({} as any);
+    await (s as any).endRevokedTeamLives();
+    expect(end).toHaveBeenCalledWith('pres', 'l2', expect.stringContaining('sanción'));
+  });
+});

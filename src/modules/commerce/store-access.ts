@@ -13,7 +13,11 @@ const NO_LIMIT = 100;
 export type Access = {
   storeId: string; ownerId: string; status: StoreStatus;
   role: 'OWNER' | StoreRole; perms: string[]; maxOfferPercent: number; maxPrizePercent: number;
+  branchIds: string[]; // sucursales que lleva; vacío = todas
 };
+
+/** ¿Esta sucursal (o la empresa entera, null) entra en lo que lleva esta persona? */
+export const inScope = (a: Pick<Access, 'branchIds'>, branchId: string | null) => !a.branchIds?.length || (branchId != null && a.branchIds.includes(branchId));
 
 const PERM_LABEL: Record<Perm, string> = {
   PRODUCTS: 'cambiar productos', DISCOUNTS: 'cambiar descuentos', ORDERS: 'ver y atender pedidos', PAYMENTS: 'configurar los cobros',
@@ -46,7 +50,7 @@ export function grantError(actor: Pick<Access, 'role' | 'perms' | 'maxOfferPerce
 }
 
 const MEMBER_SELECT = {
-  id: true, role: true, permissions: true, maxOfferPercent: true, maxPrizePercent: true, acceptedAt: true, createdAt: true,
+  id: true, role: true, permissions: true, maxOfferPercent: true, maxPrizePercent: true, branchIds: true, acceptedAt: true, createdAt: true,
   user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
   configuredBy: { select: { id: true, username: true } },
 } satisfies Prisma.StoreMemberSelect;
@@ -65,11 +69,11 @@ export class StoreAccessService {
       : await this.prisma.store.findFirst({ where: { ownerId: userId, status: { not: StoreStatus.CLOSED } }, orderBy: { createdAt: 'asc' }, select: { id: true, ownerId: true, status: true } });
     if (!store) return null;
     const base = { storeId: store.id, ownerId: store.ownerId, status: store.status };
-    if (store.ownerId === userId) return { ...base, role: 'OWNER', perms: [...ADMIN_PERMS, ...LIVE_PERMS], maxOfferPercent: NO_LIMIT, maxPrizePercent: NO_LIMIT };
+    if (store.ownerId === userId) return { ...base, role: 'OWNER', perms: [...ADMIN_PERMS, ...LIVE_PERMS], maxOfferPercent: NO_LIMIT, maxPrizePercent: NO_LIMIT, branchIds: [] };
     const m = await this.prisma.storeMember.findUnique({ where: { storeId_userId: { storeId: store.id, userId } } });
     if (!m?.acceptedAt) return null;
     const limited = m.role === StoreRole.PRESENTER;
-    return { ...base, role: m.role, perms: m.permissions, maxOfferPercent: limited ? m.maxOfferPercent ?? NO_LIMIT : NO_LIMIT, maxPrizePercent: limited ? m.maxPrizePercent ?? NO_LIMIT : NO_LIMIT };
+    return { ...base, role: m.role, perms: m.permissions, maxOfferPercent: limited ? m.maxOfferPercent ?? NO_LIMIT : NO_LIMIT, maxPrizePercent: limited ? m.maxPrizePercent ?? NO_LIMIT : NO_LIMIT, branchIds: m.branchIds };
   }
 
   /** Como access, pero exige el permiso y que la tienda esté activa. */
@@ -96,13 +100,13 @@ export class StoreAccessService {
     return !!s && (s.ownerId === userId || s.members.length > 0);
   }
 
-  /** A quién avisar de un pedido: la dueña y los administradores que atienden pedidos. */
-  async orderPeople(storeId: string) {
+  /** A quién avisar de un pedido: la dueña y los administradores que atienden pedidos (de esa sucursal). */
+  async orderPeople(storeId: string, branchId: string | null = null) {
     const s = await this.prisma.store.findUniqueOrThrow({
       where: { id: storeId },
-      select: { ownerId: true, members: { where: { role: StoreRole.ADMIN, acceptedAt: { not: null }, permissions: { has: 'ORDERS' } }, select: { userId: true } } },
+      select: { ownerId: true, members: { where: { role: StoreRole.ADMIN, acceptedAt: { not: null }, permissions: { has: 'ORDERS' } }, select: { userId: true, branchIds: true } } },
     });
-    return [s.ownerId, ...s.members.map((m) => m.userId)];
+    return [s.ownerId, ...s.members.filter((m) => inScope(m, branchId)).map((m) => m.userId)];
   }
 
   // ---------- Mis tiendas y equipo ----------
@@ -121,12 +125,13 @@ export class StoreAccessService {
   async team(userId: string, storeId?: string | null) {
     const a = await this.access(userId, storeId);
     if (!a || (a.role !== 'OWNER' && !can(a, 'TEAM_LIVE'))) throw new ForbiddenException('No puedes ver el equipo de esta tienda');
-    const [owner, members] = await Promise.all([
+    const [owner, members, branches] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({ where: { id: a.ownerId }, select: { id: true, username: true, displayName: true, avatarUrl: true } }),
       this.prisma.storeMember.findMany({ where: { storeId: a.storeId }, orderBy: { createdAt: 'asc' }, select: MEMBER_SELECT }),
+      this.prisma.storeBranch.findMany({ where: { storeId: a.storeId, archivedAt: null }, orderBy: { createdAt: 'asc' }, select: { id: true, name: true } }),
     ]);
     // Un administrador sin permiso de equipo no llega aquí; con él ve a todos pero solo cambia a quienes hacen el LIVE.
-    return { owner, members, me: { role: a.role, perms: a.perms, maxOfferPercent: a.maxOfferPercent, maxPrizePercent: a.maxPrizePercent } };
+    return { owner, members, branches: branches.filter((b) => inScope(a, b.id)), me: { role: a.role, perms: a.perms, maxOfferPercent: a.maxOfferPercent, maxPrizePercent: a.maxPrizePercent } };
   }
 
   async invite(userId: string, storeId: string | null | undefined, dto: MemberInput & { username: string }) {
@@ -134,6 +139,7 @@ export class StoreAccessService {
     if (!a) throw new BadRequestException({ code: 'NO_STORE', message: 'Primero abre tu tienda' });
     const err = grantError(a, dto.role, dto.permissions, dto.maxOfferPercent, dto.maxPrizePercent);
     if (err) throw new ForbiddenException(err);
+    await this.assertBranches(a, dto);
     const u = await this.prisma.user.findFirst({ where: { username: { equals: dto.username.trim().replace(/^@/, ''), mode: 'insensitive' }, deletedAt: null }, select: { id: true } });
     if (!u) throw new NotFoundException('No encontramos a esa persona');
     if (u.id === a.ownerId) throw new BadRequestException('Esa persona es la dueña de la tienda');
@@ -149,6 +155,7 @@ export class StoreAccessService {
     if (dto.role !== m.role && a.role !== 'OWNER') throw new ForbiddenException('Solo la dueña cambia el rol');
     const err = grantError(a, dto.role, dto.permissions, dto.maxOfferPercent, dto.maxPrizePercent);
     if (err) throw new ForbiddenException(err);
+    await this.assertBranches(a, dto);
     return this.prisma.storeMember.update({ where: { id: m.id }, data: { ...memberData(dto), configuredById: userId }, select: MEMBER_SELECT });
   }
 
@@ -176,19 +183,27 @@ export class StoreAccessService {
     return this.mine(userId);
   }
 
+  // Las sucursales elegidas existen, y quien solo lleva algunas no puede dar otras ni «todas».
+  private async assertBranches(a: Access, dto: MemberInput) {
+    const ids = [...new Set(dto.branchIds ?? [])];
+    if (ids.length && (await this.prisma.storeBranch.count({ where: { id: { in: ids }, storeId: a.storeId } })) !== ids.length) throw new BadRequestException('Esa sucursal no es de esta tienda');
+    if (a.branchIds.length && (!ids.length || ids.some((id) => !inScope(a, id)))) throw new ForbiddenException('Elige solo entre las sucursales que tú llevas');
+  }
+
   // La dueña cambia a cualquiera; un administrador con TEAM_LIVE, solo a quienes hacen el LIVE.
   private async manageable(userId: string, storeId: string | null | undefined, memberId: string) {
     const a = await this.access(userId, storeId);
-    const m = a && (await this.prisma.storeMember.findFirst({ where: { id: memberId, storeId: a.storeId }, select: { id: true, storeId: true, userId: true, role: true, store: { select: { ownerId: true } } } }));
+    const m = a && (await this.prisma.storeMember.findFirst({ where: { id: memberId, storeId: a.storeId }, select: { id: true, storeId: true, userId: true, role: true, branchIds: true, store: { select: { ownerId: true } } } }));
     if (!a || !m) throw new NotFoundException('No encontramos a esa persona en el equipo');
     if (a.role !== 'OWNER' && !(m.role === StoreRole.PRESENTER && can(a, 'TEAM_LIVE'))) throw new ForbiddenException('No puedes cambiar a esta persona');
+    if (a.branchIds.length && (!m.branchIds.length || m.branchIds.some((id) => !inScope(a, id)))) throw new ForbiddenException('Esta persona también ayuda en otras sucursales: pídeselo a la dueña');
     return { a, m };
   }
 }
 
-export type MemberInput = { role: StoreRole; permissions: string[]; maxOfferPercent?: number | null; maxPrizePercent?: number | null };
+export type MemberInput = { role: StoreRole; permissions: string[]; maxOfferPercent?: number | null; maxPrizePercent?: number | null; branchIds?: string[] };
 const memberData = (d: MemberInput) => ({
-  role: d.role, permissions: [...new Set(d.permissions)],
+  role: d.role, permissions: [...new Set(d.permissions)], ...(d.branchIds && { branchIds: [...new Set(d.branchIds)] }),
   maxOfferPercent: d.role === StoreRole.PRESENTER ? d.maxOfferPercent ?? null : null,
   maxPrizePercent: d.role === StoreRole.PRESENTER ? d.maxPrizePercent ?? null : null,
 });

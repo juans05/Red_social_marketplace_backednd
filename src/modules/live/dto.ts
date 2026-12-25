@@ -1,8 +1,19 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { LiveMode, Visibility } from '@prisma/client';
-import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, MaxLength, Min } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { ArrayMaxSize, ArrayMinSize, Equals, IsArray, IsBoolean, IsIn, IsInt, IsISO8601, IsOptional, IsString, Length, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { HOLD_CHOICES } from '../commerce/pricing';
+import { MAX_COINS, MIN_LAUNCH, MIN_STAKE } from './challenges';
+
+/** Quién vende en el LIVE: una tienda o, si tiene sucursales, una de ellas (sin branchId = todas). */
+export class SellerDto {
+  @IsString() @MaxLength(40) storeId: string;
+  @IsOptional() @IsString() @MaxLength(40) branchId?: string | null;
+}
+
+export class SellersDto {
+  @IsArray() @ArrayMinSize(1, { message: 'Deja al menos una tienda vendiendo' }) @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => SellerDto) sellers: SellerDto[];
+}
 
 export class CreateLiveDto {
   @IsString() @Length(3, 80) title: string;
@@ -19,6 +30,8 @@ export class CreateLiveDto {
   @IsOptional() @Equals(true) rulesAccepted?: boolean;
   @ApiProperty({ required: false, description: 'LIVE de venta: con qué tienda (la propia o una donde presenta). Sin él, la primera propia' })
   @IsOptional() @IsString() @MaxLength(40) storeId?: string;
+  @ApiProperty({ required: false, type: [SellerDto], description: 'LIVE de venta con varias tiendas o sucursales. La primera pone los minutos' })
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => SellerDto) sellers?: SellerDto[];
 }
 
 export class LiveQuery {
@@ -51,6 +64,50 @@ export class LiveSettingsDto {
   @ApiProperty({ required: false, description: 'Yapa: lo que la tienda regala al llegar a la meta («un scrunchie en cada pedido», «canto un vals»)' })
   @IsOptional() @IsString() @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value)) @MaxLength(80)
   yapaPrize?: string;
+  @ApiProperty({ required: false, description: 'Quien mira puede lanzar retos con monedas' })
+  @IsOptional() @IsBoolean() acceptsChallenges?: boolean;
+}
+
+export class LaunchDto {
+  @ApiProperty({ example: 'Modela la casaca roja' })
+  @IsString() @Length(5, 100, { message: 'El reto lleva de 5 a 100 letras' }) text: string;
+  @IsInt() @Min(MIN_LAUNCH, { message: `Un reto empieza con ${MIN_LAUNCH} monedas` }) @Max(MAX_COINS) coins: number;
+}
+
+export class StakeDto {
+  @IsInt() @Min(MIN_STAKE, { message: `Se suma desde ${MIN_STAKE} monedas` }) @Max(MAX_COINS) coins: number;
+}
+
+export class AcceptDto {
+  @IsBoolean() accept: boolean;
+}
+
+export class FinishDto {
+  @ApiProperty({ description: 'true = cumplido; false = me rindo (las monedas vuelven)' }) @IsBoolean() done: boolean;
+}
+
+export class StartChallengeDto {
+  @IsString() @MaxLength(40) liveId: string;
+}
+
+class TierDto {
+  @IsInt() @Min(1) @Max(1_000_000) viewers: number;
+  @IsInt() @Min(1) @Max(5000) soles: number;
+}
+
+export class PlatformChallengeDto {
+  @IsString() @Length(5, 100) title: string;
+  @IsString() @Length(5, 500) description: string;
+  @ApiProperty({ description: '1 básico, 2 intermedio (100 seguidores y nivel 2), 3 avanzado (1000 y nivel 4)' }) @IsInt() @Min(1) @Max(3) level: number;
+  @ApiProperty({ type: [TierDto], description: 'Premio en soles según cuánta gente mire' })
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(6) @ValidateNested({ each: true }) @Type(() => TierDto) tiers: TierDto[];
+  @IsInt() @Min(1) @Max(1000) slots: number;
+  @IsISO8601() endsAt: string;
+}
+
+export class ResolveChallengeDto {
+  @ApiProperty({ description: 'true = anular: se quitan los puntos y vuelven las monedas' }) @IsBoolean() cancel: boolean;
+  @IsString() @Length(3, 300) note: string;
 }
 
 export class OfferDto {
@@ -66,6 +123,8 @@ export class GameDto {
   @IsInt() @Min(0) @Max(3) correctIndex: number;
   @ApiProperty({ description: 'Descuento del cupón para quienes acierten (lo asume la tienda)' })
   @IsInt() @Min(5) @Max(50) prizePercent: number;
+  @ApiProperty({ required: false, description: 'Tienda que da el cupón, si en el LIVE venden varias. Sin ella, la primera' })
+  @IsOptional() @IsString() @MaxLength(40) storeId?: string;
 }
 
 export class AnswerDto {

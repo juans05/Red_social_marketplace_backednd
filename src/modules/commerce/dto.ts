@@ -9,6 +9,54 @@ import { AUTO_FAQS, MAX_FAQS, TAP_KINDS } from './store-page';
 const PHONE = /^\+?\d{9,15}$/; // celular peruano (9 dígitos) o con código de país
 const FEE = /^\d{1,4}(\.\d{1,2})?$/; // soles; "0" = gratis
 
+const clean = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') || null : value);
+const digits = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.replace(/[\s-]/g, '') || null : value);
+
+/** Opcional, pero si viene no puede ser null (la columna no lo acepta). */
+const NotNull = () => ValidateIf((_, v) => v !== undefined);
+
+/** Dónde cobra la empresa o una sucursal. Ausente = no cambia; null = se quita. */
+class PayFieldsDto {
+  @IsOptional() @Transform(digits) @Matches(PHONE, { message: 'Número de Yape inválido' }) yapeNumber?: string | null;
+  @ApiPropertyOptional({ description: 'A nombre de quién está el Yape: quien compra lo compara antes de pagar' })
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(80) yapeName?: string | null;
+  @IsOptional() @Transform(digits) @Matches(PHONE, { message: 'Número de Plin inválido' }) plinNumber?: string | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(80) plinName?: string | null;
+  @ApiPropertyOptional({ example: 'BCP' }) @IsOptional() @Transform(clean) @IsString() @MaxLength(40) bankName?: string | null;
+  @ApiPropertyOptional({ description: 'Número de cuenta o CCI' })
+  @IsOptional() @Transform(digits) @Matches(/^\d{10,20}$/, { message: 'La cuenta o CCI debe tener de 10 a 20 números' }) bankAccount?: string | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(80) bankHolder?: string | null;
+}
+
+export class PaymentsDto extends PayFieldsDto {
+  @ApiPropertyOptional({ description: 'true: cada sucursal cobra con lo suyo. false: un solo cobro para toda la empresa' })
+  @NotNull() @IsBoolean() branchPayments?: boolean;
+}
+
+class BranchFieldsDto extends PayFieldsDto {
+  @IsOptional() @Matches(PHONE, { message: 'Número de WhatsApp inválido' }) whatsappNumber?: string | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(200) pickupAddress?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Costo de delivery inválido' }) deliveryFee?: string | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(120) deliveryArea?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Costo de envío inválido' }) shippingFee?: string | null;
+  @IsOptional() @Transform(clean) @IsString() @MaxLength(80) hours?: string | null;
+  @ApiPropertyOptional({ description: 'Descuento a todo en los días elegidos. 0 = sin descuento' })
+  @NotNull() @IsInt() @Min(0) @Max(70) discountPercent?: number;
+  @ApiPropertyOptional({ example: [5], description: '0 = lunes … 6 = domingo; vacío = todos los días' })
+  @NotNull() @IsArray() @ArrayMaxSize(7) @ArrayUnique() @IsInt({ each: true }) @Min(0, { each: true }) @Max(6, { each: true }) discountDays?: number[];
+  @IsOptional() @Transform(digits) @Matches(/^[A-Za-z0-9]{3,20}$/, { message: 'El cupón lleva de 3 a 20 letras o números' }) couponCode?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Monto del cupón inválido' }) couponAmount?: string | null;
+  @IsOptional() @Matches(FEE, { message: 'Compra mínima inválida' }) couponMin?: string | null;
+}
+
+export class UpdateBranchDto extends BranchFieldsDto {
+  @NotNull() @Transform(clean) @IsString({ message: 'Escribe el nombre de la sucursal' }) @Length(2, 60) name?: string;
+}
+
+export class CreateBranchDto extends BranchFieldsDto {
+  @Transform(clean) @IsString({ message: 'Escribe el nombre de la sucursal' }) @Length(2, 60) name: string;
+}
+
 export class StoreDto {
   @IsString() @Length(2, 60) name: string;
   @IsOptional() @IsString() @MaxLength(300) description?: string;
@@ -22,8 +70,6 @@ export class StoreDto {
   @IsOptional() @IsString() @MaxLength(120) deliveryArea?: string | null;
   @IsOptional() @Matches(FEE, { message: 'Costo de envío inválido' }) shippingFee?: string | null;
 }
-
-const clean = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') || null : value);
 
 // Apariencia de la página de la tienda. Ausente = no cambia; null = se quita.
 export class AppearanceDto {
@@ -81,6 +127,13 @@ export class VariantGroupDto {
   @ApiProperty({ example: ['Rojo', 'Azul'] }) @IsArray() @ArrayMinSize(1) @ArrayMaxSize(12) @IsString({ each: true }) @Length(1, 20, { each: true }) values: string[];
 }
 
+export class BranchStockDto {
+  @IsString() @MaxLength(40) branchId: string;
+  @ApiPropertyOptional({ example: 'Rojo / M', description: 'Combinación; sin ella, producto sin variantes' })
+  @IsOptional() @IsString() @MaxLength(70) label?: string;
+  @IsInt() @Min(0) @Max(10000) stock: number;
+}
+
 export class VariantStockDto {
   @ApiProperty({ example: 'Rojo / M' }) @IsString() @Length(1, 70) label: string;
   @IsInt() @Min(0) @Max(10000) stock: number;
@@ -92,6 +145,8 @@ class ProductExtrasDto {
   @IsOptional() @IsArray() @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => VariantGroupDto) variantGroups?: VariantGroupDto[];
   @ApiPropertyOptional({ type: [VariantStockDto], description: 'Stock de cada combinación; la que falte queda en 0' })
   @IsOptional() @IsArray() @ArrayMaxSize(100) @ValidateNested({ each: true }) @Type(() => VariantStockDto) variants?: VariantStockDto[];
+  @ApiPropertyOptional({ type: [BranchStockDto], description: 'Empresa con sucursales: stock de cada una. Solo cambia lo que se envía; los totales se calculan' })
+  @IsOptional() @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => BranchStockDto) branchStock?: BranchStockDto[];
   @ApiPropertyOptional({ description: 'Fotos en orden (la primera es la portada): URL de una foto actual del producto o public_id de una nueva' })
   @IsOptional() @IsArray() @ArrayMaxSize(6) @IsString({ each: true }) @MaxLength(300, { each: true }) photos?: string[];
   @ApiPropertyOptional({ example: 'Casacas', description: 'Pestaña en la página de la tienda; null la quita' })
@@ -126,11 +181,13 @@ export class HoldDto {
   @IsOptional() @IsString() @MaxLength(70) option?: string;
   @ApiPropertyOptional({ description: 'LIVE desde donde se separa: aplica la oferta relámpago vigente' })
   @IsOptional() @IsString() @MaxLength(40) liveSessionId?: string;
+  @ApiPropertyOptional({ description: 'Sucursal de donde sale. Sin ella, la primera que tenga stock' })
+  @IsOptional() @IsString() @MaxLength(40) branchId?: string;
 }
 
 export class AddressDto {
   @IsString() @Length(2, 80) name: string;
-  @Matches(PHONE, { message: 'Celular inválido' }) phone: string;
+  @Transform(digits) @Matches(PHONE, { message: 'Celular inválido' }) phone: string;
   @IsString() @Length(5, 200) line: string;
   @IsString() @Length(2, 80) district: string;
   @IsString() @Length(2, 80) city: string;
@@ -164,8 +221,12 @@ export class CatalogQuery {
 
 export class CheckoutDto {
   @IsString() @MaxLength(40) storeId: string;
-  @ApiProperty({ enum: [PaymentMethod.YAPE, PaymentMethod.PLIN] })
-  @IsIn([PaymentMethod.YAPE, PaymentMethod.PLIN]) method: PaymentMethod;
+  @ApiPropertyOptional({ description: 'Sucursal que se paga. Sin ella, la del separado más antiguo de esa tienda' })
+  @IsOptional() @IsString() @MaxLength(40) branchId?: string;
+  @ApiProperty({ enum: [PaymentMethod.YAPE, PaymentMethod.PLIN, PaymentMethod.TRANSFER] })
+  @IsIn([PaymentMethod.YAPE, PaymentMethod.PLIN, PaymentMethod.TRANSFER]) method: PaymentMethod;
+  @ApiPropertyOptional({ description: 'Cupón con código de la sucursal' })
+  @IsOptional() @IsString() @MaxLength(20) couponCode?: string;
   @ApiProperty({ description: 'Clave única por intento de pago (doble toque = mismo pedido)' })
   @Matches(/^[\w-]{16,64}$/) idempotencyKey: string;
   @IsOptional() @IsString() @MaxLength(300) note?: string;
@@ -212,6 +273,8 @@ export class MemberDto {
   @IsOptional() @IsInt() @Min(5) @Max(70) maxOfferPercent?: number | null;
   @ApiPropertyOptional({ description: 'Presentador: tope del premio de la trivia' })
   @IsOptional() @IsInt() @Min(5) @Max(50) maxPrizePercent?: number | null;
+  @ApiPropertyOptional({ description: 'Sucursales que lleva; vacío = todas' })
+  @IsOptional() @IsArray() @ArrayMaxSize(20) @ArrayUnique() @IsString({ each: true }) @MaxLength(40, { each: true }) branchIds?: string[];
 }
 
 export class InviteMemberDto extends MemberDto {

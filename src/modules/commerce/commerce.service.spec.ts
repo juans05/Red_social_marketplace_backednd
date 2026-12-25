@@ -45,7 +45,7 @@ describe('CommerceService.hold', () => {
         updateMany: async ({ where }: any) => ((variants[where.label] ?? 0) > 0 ? (variants[where.label]--, { count: 1 }) : { count: 0 }),
       },
       hold: { count: async () => 0, create: async ({ data }: any) => (created.push(data), data) },
-      liveSession: { findFirst: async (a: any) => (a.where.status === LiveStatus.LIVE ? { id: 'l1' } : null) },
+      liveSession: { findFirst: async (a: any) => (a.where.status === LiveStatus.LIVE ? { id: 'l1', storeId: 's1' } : null) },
       liveOffer: {
         findFirst: async () => offer,
         updateMany: async () => (unitsLeft > 0 ? (unitsLeft--, { count: 1 }) : { count: 0 }),
@@ -85,7 +85,7 @@ describe('CommerceService.hold', () => {
 
   it('never lets sellers hold their own products', async () => {
     const { svc } = setup();
-    await expect(svc.hold('seller', { productId: 'p1' })).rejects.toThrow('propia tienda');
+    await expect(svc.hold('seller', { productId: 'p1' })).rejects.toMatchObject({ response: { code: 'OWN_PRODUCT' } });
   });
 });
 

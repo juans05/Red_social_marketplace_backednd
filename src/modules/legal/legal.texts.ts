@@ -390,13 +390,13 @@ Si ves algo que no cumple estas normas, denúncialo desde la app.</p>
 
   monedas: {
     title: 'Reglas de monedas y regalos',
-    summary: 'Cómo se compran las monedas, cómo funcionan los regalos y cómo se retiran las ganancias.',
+    summary: 'Cómo se compran las monedas, cómo funcionan los regalos y los retos, y cómo se retiran las ganancias.',
     html: `
 <p>${quien}</p>
 
 <h2>1. Qué son las monedas</h2>
 <ul>
-<li>Las monedas son una licencia de uso dentro de Ventigo para enviar regalos en los LIVE. <b>No son dinero</b>, no generan
+<li>Las monedas son una licencia de uso dentro de Ventigo para enviar regalos y poner retos en los LIVE. <b>No son dinero</b>, no generan
 intereses y no se pueden cambiar por dinero, transferir a otra cuenta ni vender.</li>
 <li>Las monedas se compran <b>solo en la web de Ventigo</b>, en paquetes. Para comprar debes tener 18 años.</li>
 <li>Precio: 10 monedas = S/ 1, IGV incluido. Paquetes: 70 monedas por S/ 7; 350 por S/ 33; 1.400 por S/ 125; 7.000 por
@@ -422,9 +422,25 @@ si se usan así.</li>
 más) se muestran además en pantalla para todos los que ven el LIVE.</li>
 </ul>
 
-<h2>4. Puntos y retiros (para quien transmite)</h2>
+<h2>4. Retos</h2>
 <ul>
-<li>Quien recibe un regalo recibe puntos equivalentes al 50% de las monedas gastadas. 1 punto = S/ 0,05.</li>
+<li>Si quien transmite lo permite, puedes ponerle un reto con 50 monedas o más. Otras personas pueden sumar al pozo desde 10 monedas.
+Las monedas salen de tu saldo en ese momento y quedan guardadas hasta que el reto termine.</li>
+<li>Quien transmite decide si acepta. Si no acepta en 2 minutos, se rinde o el LIVE termina antes de cumplirlo, <b>todas las monedas
+vuelven</b> a quienes las pusieron. Si lo cumple, recibe el pozo en puntos y las monedas ya no se devuelven.</li>
+<li><b>Un reto no es una apuesta:</b> nadie gana monedas por acertar si se cumple o no.</li>
+<li>Están prohibidos los retos peligrosos, sexuales, humillantes, ilegales, que involucren a menores, que pidan beber alcohol o
+hacer daño a personas o animales, y los que se usen para pagar productos. Nadie está obligado a aceptar un reto.</li>
+<li>Si crees que alguien marcó como cumplido un reto que no cumplió, denúncialo. Durante 14 días podemos anularlo: se quitan los
+puntos y vuelven las monedas.</li>
+<li>Los pozos de más de 500 monedas piden que quien transmite tenga cierto número de seguidores y de retos cumplidos.</li>
+<li><b>Retos de Ventigo:</b> publicamos retos con un premio según cuántas personas los miren. Solo cuentan cuentas con correo verificado
+que miren al menos 60 segundos. No cuentan las cuentas falsas ni las que entran a cambio de dinero.</li>
+</ul>
+
+<h2>5. Puntos y retiros (para quien transmite)</h2>
+<ul>
+<li>Quien recibe un regalo o cumple un reto recibe puntos equivalentes al 50% de las monedas gastadas. 1 punto = S/ 0,05.</li>
 <li>Puedes retirar tus puntos en soles desde S/ 380 (7.600 puntos, unos US$ 100), sin comisión. Debes tener 18 años, verificar tu identidad
 con DNI y retirar a una cuenta a tu nombre. El dinero llega en 2 a 3 días hábiles después de aprobado el retiro. Por seguridad, registrar o cambiar la cuenta pide tu contraseña, te avisamos por correo y puedes retirar 48 horas después.</li>
 <li>Los puntos se pueden retirar 14 días después de recibirlos. Ese plazo sirve para detectar compras de monedas con
@@ -442,12 +458,12 @@ que lo paguemos (por eso te avisamos por correo y esperamos 48 horas cuando camb
 datos o comprobantes que exija la ley para pagarte y retener lo que la ley nos obligue a retener.</li>
 </ul>
 
-<h2>5. Si tu cuenta se cierra</h2>
+<h2>6. Si tu cuenta se cierra</h2>
 <p>Si eliminas tu cuenta, pierdes las monedas que no hayas usado. Si registraste tu cuenta para cobrar, al eliminarla te
 pagamos todos tus puntos, aunque no lleguen al mínimo de S/ 380; los que estén en espera se pagan cuando terminen sus 14 días. Si suspendemos o cerramos tu cuenta por una falta que no sea fraude,
 igual puedes retirar los puntos que ganaste. Si es por fraude, podemos anular las monedas y los puntos relacionados.</p>
 
-<h2>6. Cambios</h2>
+<h2>7. Cambios</h2>
 <p>Podemos cambiar los precios de los paquetes o el valor del punto, o dejar de ofrecer monedas y regalos. Te avisaremos en
 la app al menos 30 días antes. Los cambios no afectan las monedas que ya compraste ni los puntos que ya ganaste: si dejamos de
 ofrecer regalos, podrás usar tus monedas hasta esa fecha y retirar todos tus puntos.</p>

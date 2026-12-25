@@ -17,11 +17,14 @@ function setup({ total = 0, recent = 0, account = ACCOUNT as typeof ACCOUNT | nu
     payoutAccount: { findUnique: async () => account, findFirst: async () => null, delete: async () => ({}), upsert: async (a: any) => writes.accounts.push(a) },
     walletEntry: {
       aggregate: async ({ where }: any) =>
-        where.type === WalletEntryType.GIFT
+        where.type?.in?.includes(WalletEntryType.GIFT)
           ? { _sum: { points: recent || null }, _min: { createdAt: recent ? new Date(now - 10 * DAY) : null }, _max: { createdAt: recent ? new Date(now - 2 * DAY) : null } }
-          : { _sum: { points: total } },
+          : where.type === WalletEntryType.CHALLENGE_PRIZE
+            ? { _sum: { points: null }, _min: { createdAt: null }, _max: { createdAt: null } }
+            : { _sum: { points: total } },
       create: async ({ data }: any) => writes.entries.push(data),
     },
+    challenge: { aggregate: async () => ({ _sum: { prizePoints: null } }) },
     withdrawal: {
       findMany: async () => [],
       findFirst: async () => (open ? { id: 'w0' } : null),

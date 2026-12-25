@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { NotificationType, Prisma, UserStatus, WalletEntryType, WithdrawalStatus } from '@prisma/client';
+import { ChallengeStatus, NotificationType, Prisma, UserStatus, WalletEntryType, WithdrawalStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { MailService } from '../mail/mail.service';
@@ -44,20 +44,28 @@ export class PayoutsService {
       .catch((e) => this.log.warn(`No se pudo enviar el aviso de cobro: ${e}`));
   }
 
-  /** Puntos totales, en espera (regalos de los últimos 14 días) y disponibles para retirar. */
+  /** Puntos totales, en espera (regalos y retos cumplidos en los últimos 14 días) y disponibles para retirar. */
   async points(userId: string, tx: Prisma.TransactionClient = this.prisma, now = new Date()) {
     const since = new Date(now.getTime() - HOLD_DAYS * DAY);
-    const [all, recent] = await Promise.all([
+    const [all, recent, prizes, voided] = await Promise.all([
       tx.walletEntry.aggregate({ where: { userId }, _sum: { points: true } }),
       tx.walletEntry.aggregate({
-        where: { userId, type: WalletEntryType.GIFT, points: { gt: 0 }, createdAt: { gt: since } },
+        where: { userId, type: { in: [WalletEntryType.GIFT, WalletEntryType.AD_PAYMENT] }, points: { gt: 0 }, createdAt: { gt: since } },
         _sum: { points: true }, _min: { createdAt: true }, _max: { createdAt: true },
       }),
+      tx.walletEntry.aggregate({
+        where: { userId, type: WalletEntryType.CHALLENGE_PRIZE, points: { gt: 0 }, createdAt: { gt: since } },
+        _sum: { points: true }, _min: { createdAt: true }, _max: { createdAt: true },
+      }),
+      // Un reto anulado ya restó sus puntos del total: tampoco cuenta como «en espera».
+      tx.challenge.aggregate({ where: { hostId: userId, status: ChallengeStatus.VOIDED, resolvedAt: { gt: since } }, _sum: { prizePoints: true } }),
     ]);
+    const waiting = (recent._sum.points ?? 0) + Math.max(0, (prizes._sum.points ?? 0) - (voided._sum.prizePoints ?? 0));
+    const edge = (a: Date | null, b: Date | null, pick: (...n: number[]) => number) => (a && b ? new Date(pick(a.getTime(), b.getTime())) : a ?? b);
     const total = all._sum.points ?? 0;
-    const pending = Math.max(0, Math.min(recent._sum.points ?? 0, total));
+    const pending = Math.max(0, Math.min(waiting, total));
     const release = (d: Date | null) => (d ? new Date(d.getTime() + HOLD_DAYS * DAY) : null);
-    return { total, pending, available: total - pending, nextReleaseAt: release(recent._min.createdAt), allReleasedAt: release(recent._max.createdAt) };
+    return { total, pending, available: total - pending, nextReleaseAt: release(edge(recent._min.createdAt, prizes._min.createdAt, Math.min)), allReleasedAt: release(edge(recent._max.createdAt, prizes._max.createdAt, Math.max)) };
   }
 
   async me(userId: string) {

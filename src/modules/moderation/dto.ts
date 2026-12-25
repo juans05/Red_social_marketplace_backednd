@@ -37,8 +37,8 @@ export class CopyrightClaimDto {
 
 export class CreateReportDto {
   // ponytail: USER y CHAT_MESSAGE (chat del LIVE) llegan con sus módulos.
-  @ApiProperty({ enum: [ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT] })
-  @IsIn([ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT], { message: 'Eso no se puede denunciar' })
+  @ApiProperty({ enum: [ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT, ReportTargetType.CHALLENGE] })
+  @IsIn([ReportTargetType.VIDEO, ReportTargetType.DIRECT_MESSAGE, ReportTargetType.LIVE, ReportTargetType.PRODUCT, ReportTargetType.CHALLENGE], { message: 'Eso no se puede denunciar' })
   targetType: ReportTargetType;
 
   @ApiProperty()

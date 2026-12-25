@@ -107,6 +107,10 @@ model User {
   postComments       CommunityComment[]
   lessonProgress     LessonProgress[]
   eventRsvps         EventRsvp[]
+  challengesTaken    Challenge[]          @relation("ChallengeHost")
+  challengesLaunched Challenge[]          @relation("ChallengeLauncher")
+  challengeStakes    ChallengeStake[]
+  coinPurchases      CoinPurchase[]
 
   @@index([status])
   @@index([createdAt])
@@ -362,11 +366,32 @@ model LiveSession {
   games             LiveGame[]
   holds             Hold[]
   events            CommunityEvent[]
+  sellers           LiveSeller[]
+  challenges        Challenge[]
 
   @@unique([provider, providerSessionId])
   @@index([status, mode, startedAt]) // directorio LIVE
   @@index([hostId, createdAt])
   @@map("live_sessions")
+}
+
+// Quién vende en un LIVE: una fila por tienda o, si la empresa tiene sucursales, por sucursal.
+// Quitar una a mitad del LIVE no borra la fila (removedAt): así no cambian los números de los productos.
+// LiveSession.storeId es la primera elegida: su dueña pone los minutos.
+model LiveSeller {
+  liveSessionId String
+  key           String // id de la sucursal o, sin sucursales, de la tienda
+  storeId       String
+  branchId      String?
+  joinedAt      DateTime     @default(now())
+  removedAt     DateTime?
+  liveSession   LiveSession  @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
+  store         Store        @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  branch        StoreBranch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([liveSessionId, key])
+  @@index([storeId])
+  @@map("live_sellers")
 }
 
 model LiveProduct {
@@ -462,7 +487,13 @@ model Store {
   verificationStatus  VerificationStatus @default(PENDING)
   whatsappNumber      String?
   yapeNumber          String?
+  yapeName            String?            @db.VarChar(80) // a nombre de quién está: el comprador lo compara antes de pagar
   plinNumber          String?
+  plinName            String?            @db.VarChar(80)
+  bankName            String?            @db.VarChar(40) // transferencia: banco, cuenta o CCI y titular
+  bankAccount         String?            @db.VarChar(30)
+  bankHolder          String?            @db.VarChar(80)
+  branchPayments      Boolean            @default(false) // true = cada sucursal cobra con lo suyo; false = un solo cobro para la empresa
   externalCheckoutUrl String?
   // Entrega. null = no ofrece esa opción. Sin ninguna, se coordina por WhatsApp.
   pickupAddress       String?            @db.VarChar(200) // recojo en tienda (se muestra solo a quien compra)
@@ -483,17 +514,72 @@ model Store {
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
-  products Product[]
-  lives    LiveSession[]
-  orders   Order[]
-  holds    Hold[]
-  coupons  Coupon[]
-  reviews  Review[]
-  taps     StoreTap[]
-  members  StoreMember[]
+  products  Product[]
+  lives     LiveSession[]
+  orders    Order[]
+  holds     Hold[]
+  coupons   Coupon[]
+  reviews   Review[]
+  taps      StoreTap[]
+  members   StoreMember[]
+  branches  StoreBranch[]
+  liveSpots LiveSeller[]
 
   @@index([ownerId])
   @@map("stores")
+}
+
+// Sucursal de una empresa: comparte el catálogo, pero tiene su stock, sus entregas, sus descuentos y (si la empresa
+// lo decide) su propio cobro. Una empresa sin sucursales funciona igual que antes.
+model StoreBranch {
+  id              String    @id @default(cuid())
+  storeId         String
+  name            String    @db.VarChar(60)
+  yapeNumber      String?
+  yapeName        String?   @db.VarChar(80)
+  plinNumber      String?
+  plinName        String?   @db.VarChar(80)
+  bankName        String?   @db.VarChar(40)
+  bankAccount     String?   @db.VarChar(30)
+  bankHolder      String?   @db.VarChar(80)
+  whatsappNumber  String?
+  pickupAddress   String?   @db.VarChar(200)
+  deliveryFee     Decimal?  @db.Decimal(10, 2)
+  deliveryArea    String?   @db.VarChar(120)
+  shippingFee     Decimal?  @db.Decimal(10, 2)
+  hours           String?   @db.VarChar(80) // «Lun a Sáb, 9 a. m. a 8 p. m.»
+  discountPercent Int       @default(0) // a todo, en los días elegidos. 0 = sin descuento
+  discountDays    Int[]     @default([]) // 0 = lunes … 6 = domingo; vacío = todos los días
+  couponCode      String?   @db.VarChar(20)
+  couponAmount    Decimal?  @db.Decimal(10, 2)
+  couponMin       Decimal?  @db.Decimal(10, 2) // compra mínima
+  archivedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  store           Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  stock  BranchStock[]
+  holds  Hold[]
+  orders Order[]
+  lives  LiveSeller[]
+
+  @@index([storeId, createdAt])
+  @@map("store_branches")
+}
+
+// Stock de un producto en una sucursal. label = combinación ("Rojo / M") o '' si no tiene variantes.
+// Product.stock y ProductVariant.stock siguen siendo el total: los tres se mueven juntos.
+model BranchStock {
+  branchId  String
+  productId String
+  label     String      @default("") @db.VarChar(70)
+  stock     Int         @default(0) // CHECK (stock >= 0) en la migración
+  branch    StoreBranch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product   Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([productId, branchId, label])
+  @@index([branchId])
+  @@map("branch_stock")
 }
 
 enum StoreRole {
@@ -510,6 +596,7 @@ model StoreMember {
   permissions     String[]  @default([])
   maxOfferPercent Int? // presentador: tope de la oferta relámpago
   maxPrizePercent Int? // presentador: tope del premio de la trivia
+  branchIds       String[]  @default([]) // sucursales que ve; vacío = todas
   configuredById  String // quién lo configura: la dueña o un administrador
   acceptedAt      DateTime? // null = invitación pendiente
   createdAt       DateTime  @default(now())
@@ -555,6 +642,7 @@ model Product {
   offers       LiveOffer[]
   variants     ProductVariant[]
   videos       VideoProduct[]
+  branchStock  BranchStock[]
 
   @@index([storeId, status])
   @@map("products")
@@ -617,6 +705,7 @@ enum PaymentMethod {
   YAPE
   PLIN
   CULQI // tarjeta o Yape cobrado por Culqi en la app
+  TRANSFER // transferencia a la cuenta de la tienda
   WHATSAPP
   EXTERNAL_LINK
 }
@@ -626,6 +715,7 @@ model Order {
   id                   String          @id @default(cuid())
   buyerId              String
   storeId              String // MVP: un pedido = una tienda (ADR-012)
+  branchId             String? // sucursal que vende y cobra; null = empresa sin sucursales
   liveSessionId        String? // atribución al LIVE donde se compró
   status               OrderStatus     @default(PENDING_PAYMENT)
   paymentMethod        PaymentMethod
@@ -645,6 +735,7 @@ model Order {
 
   buyer           User             @relation(fields: [buyerId], references: [id])
   store           Store            @relation(fields: [storeId], references: [id])
+  branch          StoreBranch?     @relation(fields: [branchId], references: [id])
   liveSession     LiveSession?     @relation(fields: [liveSessionId], references: [id])
   items           OrderItem[]
   paymentAttempts PaymentAttempt[]
@@ -850,6 +941,10 @@ enum WalletEntryType {
   GIFT // regalo en un LIVE: -monedas a quien regala, +puntos a quien transmite
   WITHDRAWAL // -puntos apartados al pedir un retiro
   WITHDRAWAL_REFUND // +puntos devueltos si el retiro se rechaza
+  CHALLENGE_STAKE // -monedas puestas en el pozo de un reto
+  CHALLENGE_REFUND // +monedas devueltas si el reto no se cumplió
+  CHALLENGE_PRIZE // +puntos del reto cumplido (negativos si se anula)
+  AD_PAYMENT // +puntos de una campaña de publicidad cumplida
 }
 
 enum WithdrawalStatus {
@@ -938,6 +1033,115 @@ model LiveGift {
   @@map("live_gifts")
 }
 
+// Compra de monedas en la web con la cuenta Culqi de Ventigo. Se crea antes de cobrar: si algo falla después del
+// cobro, queda el rastro para conciliar.
+enum CoinPurchaseStatus {
+  PENDING
+  PAID
+}
+
+model CoinPurchase {
+  id          String             @id @default(cuid())
+  userId      String
+  coins       Int
+  amountCents Int
+  status      CoinPurchaseStatus @default(PENDING)
+  chargeId    String?            @unique
+  chargingAt  DateTime? // tomada por un cobro en curso: nadie más la cobra
+  createdAt   DateTime           @default(now())
+  paidAt      DateTime?
+  user        User               @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("coin_purchases")
+}
+
+// ============================================
+// RETOS EN LIVE (docs/superpowers/specs/2026-12-10-retos-design.md)
+// ============================================
+
+enum ChallengeStatus {
+  PENDING // lanzado por quien mira: espera que acepten
+  TAKEN // reto de Ventigo con cupo tomado, aún sin empezar
+  ACCEPTED // en curso en el LIVE
+  DONE
+  GAVE_UP
+  REJECTED
+  EXPIRED // no respondió, terminó el LIVE o venció
+  VOIDED // anulado por el equipo
+}
+
+// Un solo reto pendiente o en curso por LIVE (índice único parcial en la migración).
+model Challenge {
+  id            String             @id @default(cuid())
+  liveSessionId String?
+  hostId        String // quien lo cumple
+  launcherId    String? // quien lo lanzó; null = Ventigo
+  platformId    String?
+  text          String             @db.VarChar(120)
+  status        ChallengeStatus    @default(PENDING)
+  pot           Int                @default(0) // monedas del pozo
+  prizePoints   Int                @default(0) // lo que se pagó
+  viewers       Int                @default(0) // retos de Ventigo: cuentas que miraron 60 s o más
+  expiresAt     DateTime? // para aceptar (PENDING) o para terminarlo (Ventigo en curso)
+  resolvedAt    DateTime?
+  createdAt     DateTime           @default(now())
+  liveSession   LiveSession?       @relation(fields: [liveSessionId], references: [id])
+  host          User               @relation("ChallengeHost", fields: [hostId], references: [id])
+  launcher      User?              @relation("ChallengeLauncher", fields: [launcherId], references: [id])
+  platform      PlatformChallenge? @relation(fields: [platformId], references: [id])
+  stakes        ChallengeStake[]
+  views         ChallengeView[]
+
+  @@unique([platformId, hostId]) // cada quien toma un reto de Ventigo una vez
+  @@index([liveSessionId, createdAt])
+  @@index([hostId, status])
+  @@index([status, expiresAt])
+  @@map("challenges")
+}
+
+model ChallengeStake {
+  id          String    @id @default(cuid())
+  challengeId String
+  userId      String
+  coins       Int
+  createdAt   DateTime  @default(now())
+  challenge   Challenge @relation(fields: [challengeId], references: [id])
+  user        User      @relation(fields: [userId], references: [id])
+
+  @@index([challengeId])
+  @@map("challenge_stakes")
+}
+
+// Segundos que cada cuenta miró durante un reto de Ventigo.
+model ChallengeView {
+  challengeId String
+  userId      String
+  seconds     Int       @default(0)
+  challenge   Challenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+
+  @@id([challengeId, userId])
+  @@map("challenge_views")
+}
+
+// Reto que publica Ventigo: premio según cuánta gente mire.
+model PlatformChallenge {
+  id          String      @id @default(cuid())
+  title       String      @db.VarChar(120)
+  description String      @db.VarChar(500)
+  level       Int         @default(1) // 1 básico, 2 intermedio, 3 avanzado
+  tiers       Json // [{ viewers: 100, soles: 5 }, …] de menor a mayor
+  slots       Int
+  endsAt      DateTime
+  closedAt    DateTime?
+  createdById String
+  createdAt   DateTime    @default(now())
+  challenges  Challenge[]
+
+  @@index([endsAt])
+  @@map("platform_challenges")
+}
+
 // ============================================
 // NOTIFICATIONS, TRUST & AUDIT
 // ============================================
@@ -987,6 +1191,7 @@ enum ReportTargetType {
   CHAT_MESSAGE
   PRODUCT
   DIRECT_MESSAGE
+  CHALLENGE
 }
 
 // Taxonomía de motivos; el texto legal de las reglas de comunidad lo define el equipo legal (§12.3).
@@ -1084,6 +1289,7 @@ model Hold {
   userId        String
   productId     String
   storeId       String
+  branchId      String? // de qué sucursal salió la unidad: ahí vuelve si no se paga
   option        String?
   unitPrice     Decimal      @db.Decimal(12, 2) // fijado al separar: si había oferta en el LIVE, ese precio se respeta
   liveSessionId String?
@@ -1095,6 +1301,7 @@ model Hold {
   user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   product       Product      @relation(fields: [productId], references: [id])
   store         Store        @relation(fields: [storeId], references: [id])
+  branch        StoreBranch? @relation(fields: [branchId], references: [id])
   liveSession   LiveSession? @relation(fields: [liveSessionId], references: [id])
   offer         LiveOffer?   @relation(fields: [offerId], references: [id])
   order         Order?       @relation(fields: [orderId], references: [id])
@@ -1130,6 +1337,7 @@ model LiveGame {
   options       String[]
   correctIndex  Int // nunca se envía a los espectadores antes de resolver
   prizePercent  Int
+  storeId       String? // tienda que da el cupón; null = la del LIVE
   endsAt        DateTime
   resolvedAt    DateTime?
   createdAt     DateTime         @default(now())
@@ -1515,4 +1723,106 @@ model StoreTap {
 
   @@id([storeId, kind, day])
   @@map("store_taps")
+}
+
+// ============================================
+// PUBLICIDAD: la marca ofrece un precio por un LIVE, el creador acepta o contraoferta una vez
+// ============================================
+
+enum AdOfferStatus {
+  PENDING // espera al creador
+  COUNTERED // el creador pidió otro precio, espera a la marca
+  ACCEPTED // trato cerrado: el precio queda separado del saldo de la marca
+  REJECTED
+  CANCELLED
+  DELIVERED // el creador dice que cumplió; la marca tiene 48 h para revisar
+  DISPUTED // la marca reclama; decide el administrador
+  PAID // se acreditaron los puntos al creador
+}
+
+enum AdKind {
+  LIVE // precio fijo por un LIVE
+  SHORT // precio fijo por un short
+  MENTION // por interacción: cada anuncio en el LIVE paga según quién mira y separa
+}
+
+enum AdDepositStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
+// ponytail: storeId y creatorId sin relación de Prisma; ponerla si se necesita borrar en cascada.
+model AdCampaign {
+  id           String    @id @default(cuid())
+  storeId      String
+  createdById  String
+  kind         AdKind    @default(LIVE)
+  productName  String    @db.VarChar(80)
+  say          String    @db.VarChar(500)
+  show         String?   @db.VarChar(300)
+  noSay        String?   @db.VarChar(300)
+  sendsProduct Boolean
+  photos       String[]
+  liveHours    Int
+  price        Int // soles por creador; en MENTION es el tope de cada anuncio
+  createdAt    DateTime  @default(now())
+  offers       AdOffer[]
+
+  @@index([storeId, createdAt])
+  @@map("ad_campaigns")
+}
+
+model AdOffer {
+  id           String        @id @default(cuid())
+  campaignId   String
+  campaign     AdCampaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  creatorId    String
+  status       AdOfferStatus @default(PENDING)
+  price        Int // vigente: el ofrecido o, al cerrar, el acordado
+  counterPrice Int?
+  liveAt       DateTime? // lo agenda el creador al aceptar o contraofertar (en SHORT: fecha límite)
+  reserve      Int // soles separados del saldo de la marca mientras no se pague
+  paidCents    Int? // lo que se debe (entregado) o se pagó (pagado), en céntimos
+  liveSessionId String?
+  videoId      String?
+  reviewUntil  DateTime?
+  disputeReason String?      @db.VarChar(300)
+  mentions     AdMention[]
+  expiresAt    DateTime
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@unique([campaignId, creatorId])
+  @@index([creatorId, status])
+  @@map("ad_offers")
+}
+
+model AdMention {
+  id            String   @id @default(cuid())
+  offerId       String
+  offer         AdOffer  @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  liveSessionId String
+  viewers       Int // quienes miraban al anunciar
+  createdAt     DateTime @default(now())
+
+  @@index([offerId])
+  @@map("ad_mentions")
+}
+
+model AdDeposit {
+  id           String          @id @default(cuid())
+  storeId      String
+  createdById  String
+  amount       Int
+  receiptUrl   String
+  status       AdDepositStatus @default(PENDING)
+  note         String?         @db.VarChar(300)
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime        @default(now())
+
+  @@index([storeId, status])
+  @@index([status, createdAt])
+  @@map("ad_deposits")
 }
