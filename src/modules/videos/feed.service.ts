@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { BlockKind, NotificationType, Prisma, ProductStatus, StoreStatus, UserStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
+import { countPromoView } from '../ads/promo';
 
 export const PAGE_SIZE = 12;
 export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus.DELETED];
@@ -9,7 +10,7 @@ export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus
 const CARD_SELECT = {
   id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
   categoryId: true, likeCount: true, commentCount: true, viewCount: true, shareCount: true, createdAt: true,
-  commentsOff: true, hideLikes: true, hideShares: true,
+  commentsOff: true, hideLikes: true, hideShares: true, adLabel: true,
   owner: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
 } satisfies Prisma.VideoSelect;
 
@@ -110,7 +111,20 @@ export class FeedService {
         AND: [visibleTo(viewerId), { owner: { followers: { some: { followerId: viewerId } }, blockedBy: { none: { blockerId: viewerId } } } }],
       }, [{ createdAt: 'desc' }], cursor);
     }
-    return this.page(viewerId, { AND: [visibleTo(viewerId), recommendable(viewerId)] }, [{ createdAt: 'desc' }], cursor);
+    const forYou = this.page(viewerId, { AND: [visibleTo(viewerId), recommendable(viewerId)] }, [{ createdAt: 'desc' }], cursor);
+    return viewerId && !cursor ? forYou.then((r) => this.promoted(viewerId, r)) : forYou;
+  }
+
+  /** Un short promocionado en la primera página, en tercer lugar. Solo se cobra si de verdad se envía. */
+  private async promoted<T extends { items: { id: string }[] }>(viewerId: string, result: T): Promise<T> {
+    const promo = await this.prisma.adPromo?.findFirst({ where: { active: true, inShorts: true, videoId: { not: null } }, orderBy: { views: 'asc' } });
+    if (!promo) return result;
+    const ad = await this.page(viewerId, { AND: [visibleTo(viewerId), { id: promo.videoId! }] }, [{ createdAt: 'desc' }]);
+    if (!ad.items.length) return result;
+    await countPromoView(this.prisma, promo, viewerId);
+    const items = result.items.filter((v) => v.id !== promo.videoId);
+    items.splice(2, 0, { ...ad.items[0], adLabel: 'Promocionado' } as (typeof items)[number]);
+    return { ...result, items };
   }
 
   // Tendencias de los últimos 30 días, opcionalmente por categoría.
@@ -140,7 +154,16 @@ export class FeedService {
         }],
       }, [{ createdAt: 'desc' }]),
     ]);
-    return { users, videos: videos.items };
+    // Promocionados de la búsqueda: el producto sale primero y marcado.
+    const promos = (await this.prisma.adPromo?.findMany({ where: { active: true, inSearch: true }, orderBy: { views: 'asc' }, take: 20 })) ?? [];
+    const found = promos.length
+      ? await this.prisma.product.findMany({
+          where: { id: { in: promos.map((p) => p.productId) }, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE }, title: { contains: term, mode: 'insensitive' } },
+          take: 3, select: { id: true, title: true, price: true, images: true, store: { select: { name: true } } },
+        })
+      : [];
+    if (viewerId) for (const p of found) await countPromoView(this.prisma, promos.find((x) => x.productId === p.id)!, viewerId);
+    return { users, videos: videos.items, promoted: found };
   }
 
   // Videos de un perfil: incluye los limitados (el perfil no es recomendación).

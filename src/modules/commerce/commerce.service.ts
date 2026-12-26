@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import {
   HoldStatus, LiveMode, LiveStatus, NotificationType, OrderStatus, PaymentAttemptStatus, PaymentMethod, Prisma, ProductStatus, StoreStatus, UserRole, VerificationStatus,
 } from '@prisma/client';
+import { AdOfferStatus } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CloudinaryService } from '../media/cloudinary.service';
@@ -479,7 +480,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       select: { ...PRODUCT_SELECT, store: { select: { ...STORE_PUBLIC, ...BRANCH_PUBLIC } } },
     });
     if (!p) throw new NotFoundException('Producto no disponible');
-    return { ...p, store: { ...withoutPay(p.store), branches: publicBranches(p.store) } };
+    const rating = (await this.productRatings([id])).get(id) ?? null;
+    return { ...p, rating, store: { ...withoutPay(p.store), branches: publicBranches(p.store) } };
   }
 
   // ---------- Separados ----------
@@ -499,7 +501,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       if (active >= MAX_ACTIVE_HOLDS) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
 
       const live = dto.liveSessionId
-        ? await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE }, select: { id: true, settings: true, storeId: true, sellers: { where: { removedAt: null }, select: { storeId: true, branchId: true } } } })
+        ? await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE }, select: { id: true, hostId: true, settings: true, storeId: true, sellers: { where: { removedAt: null }, select: { storeId: true, branchId: true } } } })
         : null;
       const spot = live && liveSpot(live, p.storeId, p.store?.branches ?? []);
       const branch = await this.takeBranch(tx, p, dto, spot?.branches);
@@ -518,6 +520,8 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       let minutes = HOLD_MINUTES;
       const sale = salePercent(branch);
       if (sale) unitPrice = discounted(p.price, sale);
+      // Producto que se anuncia en ese LIVE (la tienda no vende ahí): el separado queda ligado al LIVE para contarlo.
+      if (live && !spot && (await tx.adOffer.count({ where: { creatorId: live.hostId, status: AdOfferStatus.ACCEPTED, campaign: { storeId: p.storeId, productId: p.id } } }))) liveSessionId = live.id;
       if (live && spot) {
         liveSessionId = live.id;
         minutes = holdMinutesOf(live.settings);

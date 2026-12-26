@@ -30,13 +30,29 @@ export const creatorGets = (price: number) => Math.round(price * CREATOR_SHARE *
 export const available = (deposited: number, committed: number) => deposited - committed;
 
 /** Por qué no sirve esa fecha y hora para el LIVE, o null. `taken` = los LIVE ya aceptados por el creador. */
-export function liveAtError(liveAt: Date, hours: number, taken: { liveAt: Date; hours: number }[], now = new Date()): string | null {
+export function liveAtError(liveAt: Date, hours: number, taken: { liveAt: Date; hours: number }[], now = new Date(), max = MAX_AGENDA): string | null {
   const t = liveAt.getTime();
   if (!(t > now.getTime())) return 'Elige una fecha y hora futura';
   if (t > now.getTime() + MAX_DAYS_AHEAD * 86_400_000) return `La fecha puede ser hasta dentro de ${MAX_DAYS_AHEAD} días`;
-  if (taken.length >= MAX_AGENDA) return `Ya tienes ${MAX_AGENDA} campañas agendadas. Termina una antes de aceptar otra`;
+  if (taken.length >= max) return `Ya tienes ${taken.length} campañas agendadas (tu máximo es ${max}). Termina una antes de aceptar otra`;
   const h = 3_600_000;
   // Un short no ocupa horario (hours = 0): cuenta para el máximo, pero no choca.
   if (taken.some((x) => hours && x.hours && t < x.liveAt.getTime() + x.hours * h && x.liveAt.getTime() < t + hours * h)) return 'Ya tienes un LIVE de publicidad a esa hora';
   return null;
 }
+
+export const MAX_TIMES = 5; // varios LIVE o shorts iguales en una campaña
+export const OBJECTIVES = ['SELL', 'AWARENESS', 'LAUNCH'] as const;
+// Short por vistas: S/ 30 cada 1.000, con tope; se cierra a los 30 días.
+export const perViewCents = (cap: number, views: number) => Math.min(cap * 100, views * 3);
+export const PER_VIEW_DAYS = 30;
+// Promocionar: S/ 15 cada 1.000 vistas (1,5 céntimos por vista).
+export const MIN_PROMO = 10;
+export const MAX_PROMO = 5000;
+export const promoCents = (views: number) => Math.floor((views * 3) / 2);
+export const promoMaxViews = (budget: number) => Math.floor((budget * 200) / 3);
+/** En LIVE ajeno la mitad es para quien transmite: 0,75 céntimos por vista = 3 puntos cada 20 vistas. */
+export const PROMO_HOST_EVERY = 20 / 3;
+// Anuncio solo en LIVE: 30 segundos cada 15 minutos. Un anuncio contratado se ve grande esos mismos 30 segundos.
+export const AUTO_EVERY_S = 900;
+export const AD_SHOW_S = 30;

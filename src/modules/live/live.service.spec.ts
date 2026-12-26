@@ -233,3 +233,16 @@ describe('LiveService: falta que llega con el LIVE ya creado', () => {
     expect(end).toHaveBeenCalledWith('pres', 'l2', expect.stringContaining('sanción'));
   });
 });
+
+describe('empezar un LIVE responde rápido', () => {
+  it('no espera los avisos a seguidores ni arma el detalle', async () => {
+    const p = {
+      liveSession: { findFirst: jest.fn().mockResolvedValue({ id: 'l1', status: 'CREATED', mode: 'SOCIAL', visibility: 'PUBLIC', title: 'x' }) },
+      $transaction: jest.fn(),
+      follow: { findMany: jest.fn(() => new Promise(() => {})) }, // avisos que tardan para siempre
+    };
+    const s = new LiveService(p as any, { get: () => undefined } as any, {} as any, {} as any);
+    await expect(s.start('h', 'l1')).resolves.toEqual({ id: 'l1', status: 'LIVE' });
+    expect(p.follow.findMany).toHaveBeenCalled(); // los avisos igual salen
+  });
+});

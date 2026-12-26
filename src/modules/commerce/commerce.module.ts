@@ -7,6 +7,7 @@ import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
+import { cache } from '../../common/cache';
 import { CommerceService } from './commerce.service';
 import { BranchService } from './branches';
 import { StoreAccessService } from './store-access';
@@ -134,7 +135,8 @@ class StoresController {
 
   @Get('stores/:slug') @OptionalAuth()
   store(@Param('slug') slug: string, @CurrentUser('id') viewerId?: string) {
-    return this.commerce.store(slug, viewerId);
+    // Con sesión va directo: «Siguiendo» es de cada quien.
+    return viewerId ? this.commerce.store(slug, viewerId) : cache().get(`store:${slug}`, 30, () => this.commerce.store(slug));
   }
 
   @Post('stores/:slug/tap') @HttpCode(204)
@@ -152,7 +154,8 @@ class StoresController {
   @Get('products')
   @ApiOperation({ summary: 'Catálogo de todas las tiendas (con stock), con búsqueda' })
   catalog(@Query() q: CatalogQuery) {
-    return this.commerce.catalog(q.q?.trim() || undefined, q.cursor, q);
+    const key = `catalog:${JSON.stringify([q.q?.trim(), q.cursor, q.categoryId, q.district, q.minPrice, q.maxPrice])}`;
+    return cache().get(key, 30, () => this.commerce.catalog(q.q?.trim() || undefined, q.cursor, q));
   }
 
   @Get('products/mine') @Auth()
@@ -172,7 +175,8 @@ class StoresController {
 
   @Get('products/:id')
   product(@Param('id') id: string) {
-    return this.commerce.product(id);
+    // El stock mostrado puede tener 30 s; al separar manda Postgres.
+    return cache().get(`product:${id}`, 30, () => this.commerce.product(id));
   }
 }
 

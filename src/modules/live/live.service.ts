@@ -360,7 +360,14 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       const { count } = await tx.liveSession.updateMany({ where: { id, status: LiveStatus.CREATED }, data: { status: LiveStatus.LIVE, startedAt: new Date() } });
       if (!count) throw new ConflictException('Este LIVE ya empezó');
     });
-    // ponytail: avisa a los primeros 1000 seguidores en la misma petición. Pasar a la outbox cuando haya creadores con más.
+    // La app y la web solo necesitan saber que empezó: ni el detalle ni los avisos se hacen esperar.
+    void this.notifyStart(hostId, l).catch((e) => console.error('No se avisó del LIVE', id, e));
+    return { id, status: LiveStatus.LIVE };
+  }
+
+  // ponytail: avisa a los primeros 1000 seguidores de una vez. Pasar a la outbox cuando haya creadores con más.
+  private async notifyStart(hostId: string, l: { id: string; title: string; visibility: Visibility }) {
+    const { id } = l;
     // LIVE privado: se avisa solo a su público.
     const to = PRIVATE_LIVE.includes(l.visibility)
       ? await this.audience(hostId, l.visibility, 1000)
@@ -371,7 +378,6 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
         data: to.map((userId) => ({ userId, type: NotificationType.LIVE_STARTED, payload: { liveId: id, host, title: l.title, audience: l.visibility, closeFriends: l.visibility === Visibility.CLOSE_FRIENDS } })),
       });
     }
-    return this.detail(hostId, id);
   }
 
   // Termina el LIVE: liquida los minutos usados, cierra la oferta y deja el cupón 30 min más para pagar lo separado.
@@ -409,8 +415,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const key = this.config.get<string>('LIVEKIT_API_KEY');
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) throw new ServiceUnavailableException({ code: 'LIVE_NOT_CONFIGURED', message: 'La transmisión en vivo aún no está activada' });
-    await this.assertWatch(viewer?.id ?? null, id);
-    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true, visibility: true } });
+    const [, l] = await Promise.all([
+      this.assertWatch(viewer?.id ?? null, id),
+      this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true, visibility: true } }),
+    ]);
     const isHost = !!viewer && l?.hostId === viewer.id;
     if (!l || !(l.status === LiveStatus.LIVE || (isHost && l.status === LiveStatus.CREATED))) throw new NotFoundException('Este LIVE no está al aire');
     const identity = viewer?.id ?? `anon-${randomBytes(6).toString('hex')}`;
@@ -454,9 +462,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   async detail(viewerId: string | null, id: string) {
-    await this.assertWatch(viewerId, id);
     const now = new Date();
-    const l = await this.prisma.liveSession.findFirst({
+    const [, l] = await Promise.all([this.assertWatch(viewerId, id), this.prisma.liveSession.findFirst({
       where: { id, host: { status: { notIn: HIDDEN_OWNER } } },
       select: {
         id: true, title: true, description: true, mode: true, visibility: true, status: true, startedAt: true, endedAt: true, hostId: true, host: { select: USER_CARD }, settings: true,
@@ -467,7 +474,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
         games: { where: { resolvedAt: null, endsAt: { gt: now } }, take: 1, select: { id: true, question: true, options: true, prizePercent: true, endsAt: true, storeId: true } },
         challenges: { where: { status: { in: OPEN } }, take: 1, select: CHALLENGE_SELECT },
       },
-    });
+    })]);
     if (!l) throw new NotFoundException('LIVE no encontrado');
     const { products, offers, games, hostId, settings, storeId, sellers, challenges, ...rest } = l;
     const ids = storeId ? await this.productCodes(id) : [];

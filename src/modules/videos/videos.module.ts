@@ -9,6 +9,7 @@ import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
+import { cache } from '../../common/cache';
 import { MediaModule } from '../media/media.module';
 import { AiModerationService } from './ai-moderation.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -187,7 +188,7 @@ class FeedController {
 
   @Get('categories')
   categories() {
-    return this.feed.categories();
+    return cache().get('categories', 300, () => this.feed.categories());
   }
 }
 
@@ -199,22 +200,26 @@ class AdminCategoriesController {
   constructor(private readonly prisma: PrismaService) {}
 
   @Post()
-  create(@CurrentUser('id') actorId: string, @Body() dto: CategoryDto, @Ip() ip: string) {
-    return this.prisma.$transaction(async (tx) => {
+  async create(@CurrentUser('id') actorId: string, @Body() dto: CategoryDto, @Ip() ip: string) {
+    const created = await this.prisma.$transaction(async (tx) => {
       const c = await tx.category.create({ data: dto });
       await tx.auditLog.create({ data: { actorId, action: 'category.create', entityType: 'category', entityId: c.id, after: dto as object, ipAddress: ip } });
       return c;
     });
+    await cache().drop('categories');
+    return created;
   }
 
   @Patch(':id')
-  update(@CurrentUser('id') actorId: string, @Param('id') id: string, @Body() dto: UpdateCategoryDto, @Ip() ip: string) {
-    return this.prisma.$transaction(async (tx) => {
+  async update(@CurrentUser('id') actorId: string, @Param('id') id: string, @Body() dto: UpdateCategoryDto, @Ip() ip: string) {
+    const updated = await this.prisma.$transaction(async (tx) => {
       const before = await tx.category.findUniqueOrThrow({ where: { id } });
       const c = await tx.category.update({ where: { id }, data: dto });
       await tx.auditLog.create({ data: { actorId, action: 'category.update', entityType: 'category', entityId: id, before, after: c, ipAddress: ip } });
       return c;
     });
+    await cache().drop('categories');
+    return updated;
   }
 }
 

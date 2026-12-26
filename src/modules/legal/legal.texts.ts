@@ -200,6 +200,24 @@ acuerdo, puedes eliminar tu cuenta.</p>
 <h2>15. Ley aplicable</h2>
 <p>Estos Términos se rigen por las leyes de la República del Perú. Esto no limita tu derecho a acudir al INDECOPI o a las
 autoridades competentes.</p>
+
+<h2>16. Publicidad</h2>
+<p><strong>Quién anuncia.</strong> Una tienda deposita saldo por transferencia; Ventigo lo confirma antes de usarlo. El saldo
+libre (lo que no está separado en campañas ni promociones) se puede pedir de vuelta y se transfiere a la cuenta que indiques.</p>
+<p><strong>Trato con el creador.</strong> La tienda ofrece un precio; el creador acepta, rechaza o pide otro una sola vez, en
+24 horas. Puede tener como máximo 3 campañas a la vez y retirarse con 24 horas o más de anticipación.</p>
+<p><strong>Reparto.</strong> El creador recibe el 90 % y Ventigo el 10 %, en puntos que se retiran según las reglas de
+<a href="/legal/monedas">Monedas y puntos</a>, con 14 días de espera.</p>
+<p><strong>Por LIVE o por short.</strong> Precio acordado. El short por vistas paga S/ 30 por cada 1.000 vistas, hasta el
+tope, y se cierra a los 30 días. El short debe quedar publicado al menos 30 días.</p>
+<p><strong>Por interacción.</strong> Cada anuncio en el LIVE paga S/ 5, más S/ 0,30 por cada cuenta verificada que mira, más
+S/ 1 por cada persona que separa el producto en los 5 minutos siguientes, hasta el tope que fija la tienda. Máximo 4 por hora.</p>
+<p><strong>Promocionar.</strong> S/ 15 por cada 1.000 vistas de cuentas verificadas, una por persona y día, hasta el tope.
+Los anuncios automáticos en un LIVE duran 30 segundos cada 15 minutos; quien transmite recibe la mitad y puede apagarlos.</p>
+<p><strong>Revisión y reclamos.</strong> La tienda tiene 48 horas para revisar; si no responde, se aprueba. Los reclamos los
+decide Ventigo. Si el creador no cumple 72 horas después de la fecha, el dinero vuelve al saldo.</p>
+<p><strong>Etiqueta.</strong> Toda publicidad se muestra como «Publicidad» o «Promocionado». No se admite publicidad de
+productos que no se pueden vender en Ventigo ni afirmaciones falsas sobre ellos.</p>
 `,
   },
 

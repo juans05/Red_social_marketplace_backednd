@@ -258,6 +258,7 @@ model Video {
   commentCount      Int                @default(0)
   viewCount         Int                @default(0) // vistas únicas por usuario y día
   shareCount        Int                @default(0) // cada vez que alguien lo comparte
+  adLabel           String? // «Publicidad · Marca»
   commentsOff       Boolean            @default(false) // el autor desactivó los comentarios
   hideLikes         Boolean            @default(false) // solo el autor ve cuántos me gusta tiene
   hideShares        Boolean            @default(false) // solo el autor ve cuántas veces se compartió
@@ -1740,6 +1741,7 @@ enum AdOfferStatus {
   ACCEPTED // trato cerrado: el precio queda separado del saldo de la marca
   REJECTED
   CANCELLED
+  RUNNING // short por vistas ya aprobado: se paga al llegar al tope o a los 30 días
   DELIVERED // el creador dice que cumplió; la marca tiene 48 h para revisar
   DISPUTED // la marca reclama; decide el administrador
   PAID // se acreditaron los puntos al creador
@@ -1771,6 +1773,10 @@ model AdCampaign {
   photos       String[]
   liveHours    Int
   price        Int // soles por creador; en MENTION es el tope de cada anuncio
+  productId    String?
+  niche        String? // categoría de videos, para la búsqueda automática
+  objective    String?   @db.VarChar(20)
+  perView      Boolean   @default(false) // short: S/ 30 cada 1.000 vistas, con tope = price
   createdAt    DateTime  @default(now())
   offers       AdOffer[]
 
@@ -1792,6 +1798,8 @@ model AdOffer {
   liveSessionId String?
   videoId      String?
   reviewUntil  DateTime?
+  changeNote   String?       @db.VarChar(300) // la marca pide un solo cambio al short
+  runningSince DateTime?
   disputeReason String?      @db.VarChar(300)
   mentions     AdMention[]
   expiresAt    DateTime
@@ -1830,4 +1838,73 @@ model AdDeposit {
   @@index([storeId, status])
   @@index([status, createdAt])
   @@map("ad_deposits")
+}
+
+enum AdRefundStatus {
+  PENDING
+  PAID
+  REJECTED
+}
+
+// La marca pide de vuelta su saldo libre; se le transfiere a mano.
+model AdRefund {
+  id           String         @id @default(cuid())
+  storeId      String
+  createdById  String
+  amount       Int
+  bank         String         @db.VarChar(40)
+  account      String         @db.VarChar(30)
+  holder       String         @db.VarChar(80)
+  status       AdRefundStatus @default(PENDING)
+  operation    String?        @db.VarChar(80) // N.º de operación o motivo del rechazo
+  reviewedById String?
+  reviewedAt   DateTime?
+  createdAt    DateTime       @default(now())
+
+  @@index([storeId, status])
+  @@index([status, createdAt])
+  @@map("ad_refunds")
+}
+
+model AdCreatorSettings {
+  userId    String  @id
+  maxActive Int     @default(3)
+  receiving Boolean @default(true)
+  autoAds   Boolean @default(true) // anuncios solos en sus LIVE
+
+  @@map("ad_creator_settings")
+}
+
+// Promocionar: la marca paga S/ 15 cada 1.000 vistas, con tope.
+model AdPromo {
+  id          String   @id @default(cuid())
+  storeId     String
+  createdById String
+  productId   String
+  videoId     String?
+  budget      Int // soles
+  views       Int      @default(0)
+  inShorts    Boolean
+  inSearch    Boolean
+  inLive      Boolean
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  @@index([storeId])
+  @@index([active])
+  @@map("ad_promos")
+}
+
+// Una vista por persona y día; liveId/hostId si salió en el LIVE de alguien (cobra la mitad).
+model AdPromoView {
+  promoId   String
+  userId    String
+  day       DateTime @db.Date
+  liveId    String?
+  hostId    String?
+  createdAt DateTime @default(now())
+
+  @@id([promoId, userId, day])
+  @@index([liveId, hostId])
+  @@map("ad_promo_views")
 }
