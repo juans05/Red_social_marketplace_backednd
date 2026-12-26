@@ -18,7 +18,9 @@ export function pushText(type: string, p: P): { title: string; body: string } {
     case 'NEW_FOLLOWER':
       return { title: 'Nuevo seguidor', body: `@${p.username} empezó a seguirte` };
     case 'COMMENT':
-      return { title: 'Nuevo comentario', body: `@${p.username} comentó tu video` };
+      return p.reply
+        ? { title: 'Nueva respuesta', body: `@${p.username} respondió tu comentario` }
+        : { title: 'Nuevo comentario', body: `@${p.username} comentó tu video` };
     case 'LIVE_STARTED': {
       const who = p.host ? `@${p.host}` : 'Alguien que sigues';
       const to = p.audience === 'FRIENDS' ? ' para amigos' : p.audience === 'CLOSE_FRIENDS' ? ' para súper amigos' : '';

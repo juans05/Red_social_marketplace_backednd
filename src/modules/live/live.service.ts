@@ -64,6 +64,15 @@ function liveCard<T extends Prisma.ProductGetPayload<{ select: typeof PRODUCT_CA
     ...(sale && { salePercent: sale, salePrice: discounted(p.price, sale) }),
   };
 }
+const CHAT_SELECT = {
+  id: true, body: true, createdAt: true, user: { select: USER_CARD },
+  replyTo: { select: { id: true, body: true, status: true, user: { select: { username: true } } } },
+} as const;
+/** La cita desaparece si el mensaje citado se moderó. */
+function chatView<T extends { replyTo?: { id: string; body: string; status: ChatMessageStatus; user: { username: string } } | null }>({ replyTo, ...m }: T) {
+  return { ...m, ...(replyTo?.status === ChatMessageStatus.VISIBLE && { replyTo: { id: replyTo.id, body: replyTo.body, username: replyTo.user.username } }) };
+}
+
 const sellerView = (s: { storeId: string; branchId: string | null; store: { name: string }; branch: { name: string } | null }) => ({ storeId: s.storeId, storeName: s.store.name, branchId: s.branchId, branchName: s.branch?.name ?? null });
 const ACTIVE = [LiveStatus.CREATED, LiveStatus.LIVE];
 const dateEs = (d: Date) => d.toLocaleDateString('es-PE', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -505,9 +514,9 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     await this.assertWatch(viewerId, id);
     const rows = await this.prisma.chatMessage.findMany({
       where: { liveSessionId: id, status: ChatMessageStatus.VISIBLE }, orderBy: { createdAt: 'desc' }, take: 50,
-      select: { id: true, body: true, createdAt: true, user: { select: USER_CARD } },
+      select: CHAT_SELECT,
     });
-    return rows.reverse();
+    return rows.reverse().map(chatView);
   }
 
   // Catálogo del LIVE: en pantalla, ya mostrado, próximo u oferta. Nunca dice quién separó.
@@ -559,7 +568,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   // Chat en vivo. Mensajes cortos, uno cada 1.5 s por persona; si quien transmite te bloqueó, no se publica.
   // «Comenta y es tuyo»: si el comentario es un «lo quiero» (y la opción está encendida), separa en vez de publicarlo,
   // así nadie ve quién separó. La respuesta va solo a quien escribió.
-  async sendChat(user: { id: string }, id: string, body: string): Promise<{ chat?: unknown; hold?: HoldReply; blocked?: string } | null> {
+  async sendChat(user: { id: string }, id: string, body: string, replyToId?: string): Promise<{ chat?: unknown; hold?: HoldReply; blocked?: string } | null> {
     const text = body.trim().slice(0, 200);
     if (!text) return null;
     if (blockedComment(text)) return { blocked: BLOCKED_COMMENT_MESSAGE };
@@ -576,17 +585,19 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (!l || !canWatch) return null;
     const s = settingsOf(l.settings);
     // Quien transmite siempre conversa: su «2» es una respuesta, no un pedido.
-    const intent = l.mode === LiveMode.COMMERCE && l.storeId && s.commentToHold && l.hostId !== user.id ? parseHoldIntent(text, s.keyword) : null;
+    // Una respuesta es conversación, no un pedido.
+    const intent = !replyToId && l.mode === LiveMode.COMMERCE && l.storeId && s.commentToHold && l.hostId !== user.id ? parseHoldIntent(text, s.keyword) : null;
     if (intent && l.storeId) {
       const ids = intent.code ? await this.productCodes(id) : [];
       const productId = intent.code ? ids[intent.code - 1] : l.products[0]?.productId;
       if (!productId) return { hold: { status: 'NO_PRODUCT' } };
       return { hold: await this.quickHold(user.id, id, productId, intent.option) };
     }
-    const m = await this.prisma.chatMessage.create({
-      data: { liveSessionId: id, userId: user.id, body: text },
-      select: { id: true, body: true, createdAt: true, user: { select: USER_CARD } },
-    });
+    const quoted = replyToId ? await this.prisma.chatMessage.findFirst({ where: { id: replyToId, liveSessionId: id, status: ChatMessageStatus.VISIBLE }, select: { id: true } }) : null;
+    const m = chatView(await this.prisma.chatMessage.create({
+      data: { liveSessionId: id, userId: user.id, body: text, replyToId: quoted?.id },
+      select: CHAT_SELECT,
+    }));
     this.emit(id, 'chat', m);
     return { chat: m };
   }

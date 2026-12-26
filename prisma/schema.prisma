@@ -111,6 +111,7 @@ model User {
   challengesLaunched Challenge[]          @relation("ChallengeLauncher")
   challengeStakes    ChallengeStake[]
   coinPurchases      CoinPurchase[]
+  marks              Mark[]
 
   @@index([status])
   @@index([createdAt])
@@ -297,6 +298,20 @@ model VideoLike {
   @@map("video_likes")
 }
 
+// «No me gusta» y «Guardar» de videos y productos, y el «Me gusta» de productos (el de videos es VideoLike).
+// ponytail: targetId sin clave foránea: una marca de algo borrado queda huérfana y nadie la muestra.
+model Mark {
+  userId    String
+  targetId  String // id de un video o de un producto
+  kind      String   @db.VarChar(7) // LIKE, DISLIKE o SAVE
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, targetId, kind])
+  @@index([targetId, kind])
+  @@map("marks")
+}
+
 // Una fila por video, usuario y día: evita inflar vistas (RF-003) y servirá para la exposición gradual.
 // ponytail: purgar filas de más de 90 días cuando la tabla pese; viewCount ya guarda el total.
 model VideoView {
@@ -421,6 +436,9 @@ model ChatMessage {
   userId        String
   body          String            @db.VarChar(500)
   status        ChatMessageStatus @default(VISIBLE)
+  replyToId     String? // mensaje citado
+  replyTo       ChatMessage?      @relation("ChatReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies       ChatMessage[]     @relation("ChatReplies")
   createdAt     DateTime          @default(now())
   liveSession   LiveSession       @relation(fields: [liveSessionId], references: [id], onDelete: Cascade)
   user          User              @relation(fields: [userId], references: [id])
@@ -1392,12 +1410,17 @@ model VideoComment {
   videoId   String
   userId    String
   body      String    @db.VarChar(500)
+  parentId  String? // respuesta: el comentario principal del hilo (un solo nivel)
+  replyTo   String? // @usuario a quien se responde
   createdAt DateTime  @default(now())
   deletedAt DateTime?
+  parent    VideoComment?  @relation("Replies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   VideoComment[] @relation("Replies")
   video     Video     @relation(fields: [videoId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([videoId, createdAt])
+  @@index([parentId])
   @@map("video_comments")
 }
 

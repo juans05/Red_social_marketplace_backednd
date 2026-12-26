@@ -1,0 +1,45 @@
+import { PrismaClient, VideoStatus } from '@prisma/client';
+import { FeedService } from './feed.service';
+import { MarkKind, MarksService, MarkTarget } from './marks';
+
+const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+
+run('marcas', () => {
+  const prisma = new PrismaClient({ datasources: { db: { url: process.env.TEST_DATABASE_URL } } });
+  const marks = new MarksService(prisma as never, new FeedService(prisma as never));
+  afterAll(() => prisma.$disconnect());
+
+  it('me gusta y no me gusta se excluyen y el contador cuadra', async () => {
+    const tag = Date.now().toString(36);
+    const u = await prisma.user.create({ data: { email: `${tag}@t.invalid`, passwordHash: 'x', username: `m_${tag}`, displayName: 'M' } });
+    const v = await prisma.video.create({ data: { ownerId: u.id, status: VideoStatus.READY } });
+    const count = async () => (await prisma.video.findUniqueOrThrow({ where: { id: v.id } })).likeCount;
+    const set = (k: MarkKind, on = true) => marks.set(u.id, MarkTarget.video, v.id, k, on);
+
+    expect(await set(MarkKind.like)).toMatchObject({ liked: true, disliked: false });
+    expect(await set(MarkKind.dislike)).toMatchObject({ liked: false, disliked: true });
+    expect(await count()).toBe(0);
+    expect(await set(MarkKind.like)).toMatchObject({ liked: true, disliked: false });
+    expect(await set(MarkKind.save)).toMatchObject({ liked: true, saved: true });
+    expect(await set(MarkKind.save, false)).toMatchObject({ saved: false });
+    expect(await count()).toBe(1);
+  });
+
+  it('las respuestas cuelgan del comentario principal y se borran con él', async () => {
+    const tag = 'r' + Date.now().toString(36);
+    const mk = (n: string) => prisma.user.create({ data: { email: `${n}${tag}@t.invalid`, passwordHash: 'x', username: `${n}_${tag}`, displayName: n } });
+    const [a, b] = [await mk('a'), await mk('b')];
+    const v = await prisma.video.create({ data: { ownerId: a.id, status: VideoStatus.READY } });
+    const feed = new FeedService(prisma as never);
+    const root = await feed.comment(a.id, v.id, 'hola');
+    const one = await feed.comment(b.id, v.id, 'buenas', root.id);
+    const two = await feed.comment(a.id, v.id, 'qué tal', one.id); // respuesta a una respuesta
+    expect(two).toMatchObject({ parentId: root.id, replyTo: `b_${tag}` });
+    const list = await feed.comments(a.id, v.id);
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0].replies.map((r) => r.id)).toEqual([one.id, two.id]);
+    expect(await prisma.notification.count({ where: { userId: b.id } })).toBe(1);
+    await feed.removeComment(a.id, root.id);
+    expect((await prisma.video.findUniqueOrThrow({ where: { id: v.id } })).commentCount).toBe(0);
+  });
+});

@@ -15,6 +15,7 @@ import { AiModerationService } from './ai-moderation.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { VideosService } from './videos.service';
 import { FeedService, FeedTab } from './feed.service';
+import { MarksController, MarksService } from './marks';
 import { CreateVideoDto } from './dto/create-video.dto';
 
 class FeedQuery {
@@ -33,6 +34,7 @@ class CursorQuery {
 }
 class CommentDto {
   @IsString() @Length(1, 500) body: string;
+  @IsOptional() @IsString() @MaxLength(40) replyToId?: string;
 }
 class CategoryDto {
   @Matches(/^[a-z0-9-]{2,40}$/) slug: string;
@@ -103,7 +105,7 @@ class VideosController {
   @Auth()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   comment(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: CommentDto) {
-    return this.feed.comment(userId, id, dto.body);
+    return this.feed.comment(userId, id, dto.body, dto.replyToId);
   }
 
   @Delete('comments/:commentId')
@@ -225,8 +227,8 @@ class AdminCategoriesController {
 
 @Module({
   imports: [MediaModule],
-  controllers: [VideosController, VideoPageController, FeedController, AdminCategoriesController],
-  providers: [VideosService, FeedService, AiModerationService],
+  controllers: [MarksController, VideosController, VideoPageController, FeedController, AdminCategoriesController],
+  providers: [MarksService, VideosService, FeedService, AiModerationService],
   exports: [FeedService],
 })
 export class VideosModule {}

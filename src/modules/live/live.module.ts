@@ -281,12 +281,12 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
   }
 
   @SubscribeMessage('chat')
-  async chat(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; body?: string }) {
+  async chat(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; body?: string; replyToId?: string }) {
     const user = await this.user(socket);
     if (!user) return { ok: false, error: 'Inicia sesión para comentar' };
     if (typeof body?.liveId !== 'string' || typeof body.body !== 'string') return { ok: false };
     try {
-      const r = await this.live.sendChat(user, body.liveId, body.body);
+      const r = await this.live.sendChat(user, body.liveId, body.body, typeof body.replyToId === 'string' ? body.replyToId.slice(0, 40) : undefined);
       if (r?.blocked) return { ok: false, error: r.blocked };
       return { ok: !!r, ...(r?.hold && { hold: r.hold }) };
     } catch (e) {
