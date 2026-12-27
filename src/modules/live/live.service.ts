@@ -100,6 +100,19 @@ const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS
 
 type IngressInfo = { url?: string; stream_key?: string; streamKey?: string; ingress_id?: string; ingressId?: string };
 
+/** ¿Puede ver este LIVE? Los privados son solo para su público. También lo usan las marcas (me gusta). */
+export async function canWatchLive(prisma: PrismaService, viewerId: string | null, id: string) {
+  const l = await prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, visibility: true } });
+  if (!l) return false;
+  if (!PRIVATE_LIVE.includes(l.visibility)) return true;
+  if (!viewerId) return false;
+  if (viewerId === l.hostId) return true;
+  if (l.visibility === Visibility.FRIENDS) {
+    return (await prisma.follow.count({ where: { OR: [{ followerId: viewerId, followedId: l.hostId }, { followerId: l.hostId, followedId: viewerId }] } })) === 2;
+  }
+  return !!(await prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: l.hostId, friendId: viewerId } }, select: { ownerId: true } }));
+}
+
 @Injectable()
 export class LiveService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(LiveService.name);
@@ -317,16 +330,8 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   // Público del LIVE: comunidad (todos), amigos (se siguen mutuamente) o súper amigos (lista elegida).
   // Un LIVE privado solo lo ven quien transmite y su público; para los demás "no existe".
-  async canWatch(viewerId: string | null, id: string) {
-    const l = await this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, visibility: true } });
-    if (!l) return false;
-    if (!PRIVATE_LIVE.includes(l.visibility)) return true;
-    if (!viewerId) return false;
-    if (viewerId === l.hostId) return true;
-    if (l.visibility === Visibility.FRIENDS) {
-      return (await this.prisma.follow.count({ where: { OR: [{ followerId: viewerId, followedId: l.hostId }, { followerId: l.hostId, followedId: viewerId }] } })) === 2;
-    }
-    return !!(await this.prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: l.hostId, friendId: viewerId } }, select: { ownerId: true } }));
+  canWatch(viewerId: string | null, id: string) {
+    return canWatchLive(this.prisma, viewerId, id);
   }
 
   // Quiénes pueden ver un LIVE privado (sin contar a quien transmite).

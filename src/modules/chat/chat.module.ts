@@ -27,7 +27,7 @@ class MessagesQuery {
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const PAGE = 30;
 
-// Chat 1 a 1: entre amigos (se siguen mutuamente), a cualquier tienda activa, y para responder a quien te escribió.
+// Chat 1 a 1: entre amigos (se siguen mutuamente), a cualquier tienda activa, y y una tienda puede responder a quien le escribió.
 // Con bloqueo o sin permiso se puede leer el historial, no escribir.
 @Injectable()
 export class ChatService {
@@ -45,6 +45,8 @@ export class ChatService {
     // Comprador → tienda: una tienda activa recibe mensajes de cualquiera.
     if (await this.prisma.store.count({ where: { ownerId: b, status: StoreStatus.ACTIVE } })) return true;
     // Tienda → comprador: solo para responder a quien ya escribió, así nadie manda publicidad a desconocidos.
+    // Sin tienda no hay respuesta: si no, quien te dejó de seguir podría recibir mensajes tuyos para siempre.
+    if (!(await this.prisma.store.count({ where: { ownerId: a, status: StoreStatus.ACTIVE } }))) return false;
     return (await this.prisma.directMessage.count({ where: { senderId: b, conversation: { members: { some: { userId: a } } } } })) > 0;
   }
 

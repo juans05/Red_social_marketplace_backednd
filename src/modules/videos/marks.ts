@@ -6,6 +6,7 @@ import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { PrismaService } from '../../prisma/prisma.service';
+import { canWatchLive } from '../live/live.service';
 import { FeedService } from './feed.service';
 
 export enum MarkTarget { video = 'video', product = 'product', live = 'live' }
@@ -15,8 +16,14 @@ export enum MarkKind { like = 'like', dislike = 'dislike', save = 'save' }
 export class MarksService {
   constructor(private readonly prisma: PrismaService, private readonly feed: FeedService) {}
 
+  /** Un LIVE privado solo existe para su público, igual que al verlo. */
+  private async assertLive(userId: string | null, id: string) {
+    if (!(await canWatchLive(this.prisma, userId, id))) throw new NotFoundException('Este LIVE no está al aire');
+  }
+
   /** Lo que marcó quien consulta. `likes` es el total público en productos y LIVE; en videos ya viene con el video. */
   async get(userId: string | null, target: MarkTarget, id: string) {
+    if (target === MarkTarget.live) await this.assertLive(userId, id);
     const [mine, liked, likes] = await Promise.all([
       this.prisma.mark.findMany({ where: { userId: userId ?? '', targetId: id }, select: { kind: true } }),
       userId && target === MarkTarget.video ? this.prisma.videoLike.count({ where: { userId, videoId: id } }) : 0,
@@ -37,7 +44,7 @@ export class MarksService {
       const found = target === MarkTarget.video
         ? (await this.feed.assertVisible(userId, id), true)
         : target === MarkTarget.live
-          ? await this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE }, select: { id: true } })
+          ? (await this.assertLive(userId, id), await this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE }, select: { id: true } }))
           : await this.prisma.product.findFirst({ where: { id, status: ProductStatus.ACTIVE }, select: { id: true } });
       if (!found) throw new NotFoundException(target === MarkTarget.live ? 'Este LIVE no está al aire' : 'Producto no disponible');
       // Me gusta y No me gusta se excluyen.

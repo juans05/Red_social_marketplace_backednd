@@ -43,6 +43,7 @@ describe('ChatService', () => {
     await expect(store.svc.start('caro', 'ana')).resolves.toMatchObject({ canWrite: true }); // compradora → tienda
     await expect(store.svc.start('ana', 'caro')).rejects.toMatchObject({ status: 400 }); // la tienda no inicia
     await expect(setup({ stores: ['ana'], wrote: ['caro'] }).svc.start('ana', 'caro')).resolves.toMatchObject({ canWrite: true });
+    await expect(setup({ wrote: ['caro'] }).svc.start('ana', 'caro')).rejects.toMatchObject({ status: 400 }); // sin tienda, haber recibido un mensaje no abre el chat
     await expect(setup({ stores: ['ana'], blocked: true }).svc.start('caro', 'ana')).rejects.toMatchObject({ status: 400 });
   });
 
