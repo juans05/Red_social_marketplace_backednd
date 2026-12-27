@@ -246,3 +246,29 @@ describe('empezar un LIVE responde rápido', () => {
     expect(p.follow.findMany).toHaveBeenCalled(); // los avisos igual salen
   });
 });
+
+describe('LiveService.obs', () => {
+  const prisma = { liveSession: { findFirst: async ({ where }: any) => (where.hostId === 'host' ? { id: 'l1', status: LiveStatus.CREATED } : null) } };
+  const svc = () => new LiveService(prisma as any, config(LK) as any, {} as any, {} as any);
+
+  it('creates an ingress for the host once and reuses it', async () => {
+    const calls: { method: string; body: any }[] = [];
+    let items: unknown[] = [];
+    const spy = jest.spyOn(global, 'fetch').mockImplementation((async (url: string, init: any) => {
+      const method = url.split('/').pop()!;
+      calls.push({ method, body: JSON.parse(init.body) });
+      const info = { url: 'rtmp://x/live', stream_key: 'k' };
+      if (method === 'CreateIngress') items = [info];
+      return { ok: true, json: async () => (method === 'ListIngress' ? { items } : info) };
+    }) as any);
+    await expect(svc().obs('host', 'l1')).resolves.toEqual({ server: 'rtmp://x/live', key: 'k' });
+    await svc().obs('host', 'l1');
+    expect(calls.filter((c) => c.method === 'CreateIngress')).toHaveLength(1);
+    expect(calls.find((c) => c.method === 'CreateIngress')!.body).toMatchObject({ room_name: 'l1', participant_identity: 'obs-l1' });
+    spy.mockRestore();
+  });
+
+  it('nobody else can get the stream key', async () => {
+    await expect(svc().obs('other', 'l1')).rejects.toMatchObject({ status: 404 });
+  });
+});

@@ -75,15 +75,26 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async send(token: string, n: Row) {
+  /** Push directo, sin guardar en `notifications`: los mensajes del chat no van a la pantalla de Avisos. `tag` junta los de una misma conversación. */
+  async toUser(userId: string, title: string, body: string, data: Record<string, string>, tag?: string) {
+    if (!this.sa) return;
+    const tokens = await this.prisma.pushToken.findMany({ where: { userId }, select: { token: true } });
+    await Promise.all(tokens.map((t) => this.deliver(t.token, title, body, data, tag)));
+  }
+
+  private send(token: string, n: Row) {
     const { title, body } = pushText(n.type, n.payload ?? {});
     // data va como texto: la app abre el LIVE o la pantalla de avisos al tocarla.
     const data: Record<string, string> = { type: n.type, notificationId: n.id };
     for (const k of ['liveId', 'videoId', 'orderId', 'communityId', 'kind']) if (n.payload?.[k] != null) data[k] = String(n.payload[k]);
+    return this.deliver(token, title, body, data);
+  }
+
+  private async deliver(token: string, title: string, body: string, data: Record<string, string>, tag?: string) {
     const res = await fetch(`https://fcm.googleapis.com/v1/projects/${this.sa!.project_id}/messages:send`, {
       method: 'POST',
       headers: { authorization: `Bearer ${await this.accessToken()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ message: { token, notification: { title, body }, data, android: { priority: 'high' } } }),
+      body: JSON.stringify({ message: { token, notification: { title, body }, data, android: { priority: 'high', ...(tag && { notification: { tag } }) } } }),
     });
     if (res.ok) return;
     const err = await res.text();

@@ -29,5 +29,5 @@ class PushController {
   }
 }
 
-@Module({ controllers: [PushController], providers: [PushService] })
+@Module({ controllers: [PushController], providers: [PushService], exports: [PushService] })
 export class PushModule {}

@@ -14,6 +14,8 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CommerceModule } from '../commerce/commerce.module';
+import { CloudinaryService } from '../media/cloudinary.service';
+import { MediaModule } from '../media/media.module';
 import { ChallengeService } from './challenges.service';
 import {
   AcceptDto, AdjustCoinsDto, AnswerDto, CreateLiveDto, FinishDto, GameDto, GiftDto, GrantCreditsDto, LaunchDto, LiveQuery, LiveSettingsDto, OfferDto, PlatformChallengeDto,
@@ -25,7 +27,7 @@ import { WalletService } from './wallet.service';
 @ApiTags('LIVE')
 @Controller()
 class LiveController {
-  constructor(private readonly live: LiveService, private readonly wallet: WalletService) {}
+  constructor(private readonly live: LiveService, private readonly wallet: WalletService, private readonly cloudinary: CloudinaryService) {}
 
   @Get('lives') @OptionalAuth()
   @ApiOperation({ summary: 'LIVEs al aire ahora' })
@@ -35,8 +37,9 @@ class LiveController {
 
   @Post('lives') @Auth()
   @ApiOperation({ summary: 'Preparar un LIVE (social o de venta)' })
-  create(@CurrentUser() user: AuthUser, @Body() dto: CreateLiveDto) {
-    return this.live.create(user, dto);
+  async create(@CurrentUser() user: AuthUser, @Body() dto: CreateLiveDto) {
+    const thumbnail = dto.thumbnailPublicId ? this.cloudinary.imageUrl(await this.cloudinary.verifyUpload(user.id, 'cover', dto.thumbnailPublicId), 'c_fill,w_1280,h_720') : undefined;
+    return this.live.create(user, dto, thumbnail);
   }
 
   @Get('lives/mine') @Auth()
@@ -60,6 +63,13 @@ class LiveController {
   @Post('lives/:id/start') @Auth() @HttpCode(200)
   start(@CurrentUser('id') userId: string, @Param('id') id: string) {
     return this.live.start(userId, id);
+  }
+
+  @Post('lives/:id/obs') @Auth() @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Servidor y clave para transmitir con OBS (solo quien creó el LIVE)' })
+  obs(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.obs(userId, id);
   }
 
   @Post('lives/:id/end') @Auth() @HttpCode(200)
@@ -248,6 +258,9 @@ class ChallengesController {
 @WebSocketGateway({ namespace: '/live', cors: { origin: process.env.CORS_ORIGIN?.split(',') || true } })
 class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
   private readonly log = new Logger(LiveGateway.name);
+  // ponytail: total de corazones por LIVE en memoria de esta instancia; se pierde al reiniciar. A la base si hay que guardarlo.
+  private readonly hearts = new Map<string, number>();
+
   constructor(private readonly live: LiveService, private readonly jwt: JwtService, private readonly prisma: PrismaService) {}
 
   afterInit(server: Namespace) {
@@ -277,7 +290,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     await socket.join(id);
     socket.data.rooms = [id];
     await this.live.updatePeak(id).catch((e) => this.log.warn(e));
-    return { ok: true };
+    return { ok: true, hearts: this.hearts.get(id) ?? 0 };
   }
 
   @SubscribeMessage('chat')
@@ -293,6 +306,19 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
       this.log.warn(e);
       return { ok: false, error: 'No se pudo separar. Inténtalo de nuevo' };
     }
+  }
+
+  // Corazones al estilo TikTok: solo se reparten a la sala, no se guardan.
+  @SubscribeMessage('heart')
+  async heart(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string }) {
+    const id = typeof body?.liveId === 'string' ? body.liveId.slice(0, 40) : '';
+    if (!(await this.user(socket)) || !socket.rooms.has(id)) return;
+    if (Date.now() - (socket.data.lastHeart ?? 0) < 300) return;
+    socket.data.lastHeart = Date.now();
+    if (this.hearts.size > 500) this.hearts.clear(); // LIVE ya terminados
+    const total = (this.hearts.get(id) ?? 0) + 1;
+    this.hearts.set(id, total);
+    socket.to(id).emit('heart', { total });
   }
 
   // Talla elegida en el aviso «¿Qué talla?» de «Comenta y es tuyo».
@@ -331,7 +357,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 }
 
 @Module({
-  imports: [AuthModule, CommerceModule],
+  imports: [AuthModule, CommerceModule, MediaModule],
   controllers: [LiveController, ChallengesController],
   providers: [LiveService, WalletService, ChallengeService, LiveGateway],
   exports: [LiveService],

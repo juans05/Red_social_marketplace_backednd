@@ -20,6 +20,8 @@ export class CreateLiveDto {
   @ApiProperty({ enum: LiveMode, description: 'SOCIAL: gratis, sin venta. COMMERCE: tienda aprobada y minutos' })
   @IsIn(Object.values(LiveMode)) mode: LiveMode;
   @IsOptional() @IsString() @MaxLength(300) description?: string;
+  @ApiProperty({ required: false, description: 'Miniatura: archivo subido con propósito «cover»' })
+  @IsOptional() @IsString() @MaxLength(200) thumbnailPublicId?: string;
   @ApiProperty({
     enum: [Visibility.PUBLIC, Visibility.FRIENDS, Visibility.CLOSE_FRIENDS], required: false,
     description: 'PUBLIC: comunidad (todos). FRIENDS: quienes se siguen mutuamente contigo. CLOSE_FRIENDS: tu lista de súper amigos. Los dos últimos solo en LIVE social',

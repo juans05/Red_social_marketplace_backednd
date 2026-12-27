@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Anthropic from '@anthropic-ai/sdk';
-import { NotificationType, VideoStatus } from '@prisma/client';
+import { VideoStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 // Categorías de OpenAI Moderation que se evalúan en imágenes, con la marca que ve el moderador.
@@ -139,28 +139,21 @@ export class AiModerationService implements OnModuleInit {
   }
 
   /**
-   * Si el short tiene una canción conocida (AudD, como Shazam), se publica sin sonido y se avisa al autor.
-   * Corre en todo short nuevo, aparte de la revisión de fotos. Nunca lanza: sin AUDD_API_TOKEN, sin audio
-   * o con error, el video queda como está.
-   * ponytail: corre en paralelo, así que un short READY puede sonar unos segundos antes de silenciarse; esperar aquí antes de publicar si molesta.
+   * «Artista – canción» si el video suena con una canción conocida (AudD, como Shazam); null si no.
+   * Sin AUDD_API_TOKEN, sin audio o con error devuelve null: una caída de AudD no frena todas las publicaciones.
+   * ponytail: solo oye los primeros 20 s (ver songAudioUrl).
    */
-  async muteIfSong(videoId: string) {
-    if (!this.auddToken || !this.cloud) return;
+  async findSong(publicId: string, seconds: number | null): Promise<string | null> {
+    if (!this.auddToken || !this.cloud) return null;
     try {
-      const v = await this.prisma.video.findUniqueOrThrow({ where: { id: videoId }, select: { mediaProviderId: true, durationSeconds: true, playbackUrl: true, ownerId: true } });
-      if (!v.mediaProviderId || !v.playbackUrl) return;
-      const body = new URLSearchParams({ api_token: this.auddToken, url: songAudioUrl(this.cloud, v.mediaProviderId, v.durationSeconds) });
-      const res = await fetch('https://api.audd.io/', { method: 'POST', body, signal: AbortSignal.timeout(60_000) });
+      const body = new URLSearchParams({ api_token: this.auddToken, url: songAudioUrl(this.cloud, publicId, seconds) });
+      const res = await fetch('https://api.audd.io/', { method: 'POST', body, signal: AbortSignal.timeout(20_000) });
       const out = (await res.json()) as { status: string; result?: { artist: string; title: string } | null; error?: { error_message?: string } };
       if (out.status !== 'success') throw new Error(out.error?.error_message ?? `AudD ${res.status}`);
-      if (!out.result) return;
-      const song = `${out.result.artist} – ${out.result.title}`.slice(0, 150);
-      await this.prisma.$transaction([
-        this.prisma.video.update({ where: { id: videoId }, data: { playbackUrl: mutedUrl(v.playbackUrl) } }),
-        this.prisma.notification.create({ data: { userId: v.ownerId, type: NotificationType.SYSTEM, payload: { kind: 'VIDEO_MUTED', videoId, song } } }),
-      ]);
+      return out.result ? `${out.result.artist} – ${out.result.title}`.slice(0, 150) : null;
     } catch (e) {
-      this.log.warn(`Revisión de música falló en ${videoId}: ${(e as Error).message}`);
+      this.log.warn(`Revisión de música falló en ${publicId}: ${(e as Error).message}`);
+      return null;
     }
   }
 

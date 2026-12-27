@@ -83,6 +83,12 @@ export class VideosService {
         : { code: 'CONTENT_DUPLICATE', message: 'Este video ya fue publicado por otra cuenta. Solo sube contenido propio' },
       );
     }
+    // Con música de un autor no se publica. Con «Quitar el sonido» sí: la canción ya no se oye.
+    const song = dto.muteAudio ? null : await this.ai.findSong(video.public_id, video.duration ?? null);
+    if (song) {
+      // El archivo no se borra: la app lo subió antes y lo reusa al reintentar sin sonido.
+      throw new BadRequestException({ code: 'CONTENT_MUSIC', message: `No se publicó: suena «${song}», música con derechos de autor. Activa «Quitar el sonido» o sube otro video.` });
+    }
     const urls = this.cloudinary.videoUrls(video);
     const reviewFlags = [...contentFlags(dto.caption, dto.tags), ...textFlags(`${dto.caption ?? ''} ${(dto.tags ?? []).join(' ')}`)];
     if (user.createdAt > new Date(Date.now() - NEW_ACCOUNT_DAYS * 86_400_000)) {
@@ -116,7 +122,6 @@ export class VideosService {
         select: VIDEO_SELECT,
       });
       if (created.status === VideoStatus.PROCESSING) void this.ai.review(created.id);
-      if (!dto.muteAudio) void this.ai.muteIfSong(created.id);
       return presentVideo(created, user.id);
     } catch (e) {
       // mediaProviderId es único: el mismo archivo no se publica dos veces (doble toque en "Publicar").

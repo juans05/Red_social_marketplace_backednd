@@ -98,6 +98,8 @@ export type HoldReply =
 const withCode = <T extends { id: string }>(p: T, ids: string[]) => ({ ...p, code: ids.indexOf(p.id) + 1 || null });
 const PRIVATE_LIVE: Visibility[] = [Visibility.FRIENDS, Visibility.CLOSE_FRIENDS];
 
+type IngressInfo = { url?: string; stream_key?: string; streamKey?: string; ingress_id?: string; ingressId?: string };
+
 @Injectable()
 export class LiveService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(LiveService.name);
@@ -214,7 +216,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async create(user: AuthUser, dto: CreateLiveDto) {
+  async create(user: AuthUser, dto: CreateLiveDto, thumbnailUrl?: string) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para transmitir' });
     await this.assertCanBroadcast(user);
     if (await this.prisma.liveSession.findFirst({ where: { hostId: user.id, status: { in: ACTIVE } }, select: { id: true } })) {
@@ -237,7 +239,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
     return this.prisma.liveSession.create({
       data: {
-        hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit',
+        hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, thumbnailUrl, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit',
         ...(dto.rulesAccepted && { rulesAcceptedAt: new Date() }),
         ...(sellers.length && { sellers: { create: sellers.map((s, i) => ({ ...s, key: s.branchId ?? s.storeId, joinedAt: new Date(Date.now() + i) })) } }),
       },
@@ -415,6 +417,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       });
     });
     this.emit(id, 'ended', { reason: reason ?? null });
+    void this.removeIngress(id).catch((e) => this.log.warn(e));
     return { id, status: LiveStatus.ENDED };
   }
 
@@ -908,7 +911,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       }
       const r = await this.livekit<{ participants?: { identity: string }[] }>('ListParticipants', { room: l.id });
       for (const { identity } of r?.participants ?? []) {
-        if (!allowed.has(identity)) await this.livekit('RemoveParticipant', { room: l.id, identity });
+        if (identity !== `obs-${l.id}` && !allowed.has(identity)) await this.livekit('RemoveParticipant', { room: l.id, identity });
       }
     }
   }
@@ -935,15 +938,39 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  // Transmitir con OBS: LiveKit Ingress recibe RTMP y lo mete en la sala como otro participante («obs-<liveId>»).
+  async obs(hostId: string, id: string) {
+    const l = await this.hostLive(hostId, id);
+    if (!ACTIVE.includes(l.status as (typeof ACTIVE)[number])) throw new ConflictException('Este LIVE ya terminó');
+    const found = await this.ingresses(id);
+    const info = found?.[0] ?? (found && await this.livekit<IngressInfo>('CreateIngress', {
+      input_type: 'RTMP_INPUT', name: id, room_name: id, participant_identity: `obs-${id}`, participant_name: 'OBS',
+    }, 'Ingress'));
+    const key = info?.stream_key ?? info?.streamKey;
+    if (!info?.url || !key) throw new ServiceUnavailableException({ code: 'OBS_UNAVAILABLE', message: 'No se pudo preparar la conexión con OBS. Inténtalo de nuevo' });
+    return { server: info.url, key };
+  }
+
+  private async ingresses(id: string) {
+    const r = await this.livekit<{ items?: IngressInfo[] }>('ListIngress', { room_name: id }, 'Ingress');
+    return r && (r.items ?? []);
+  }
+
+  // Al terminar el LIVE la clave deja de servir: OBS no sigue enviando ni se acumulan conexiones en LiveKit.
+  private async removeIngress(id: string) {
+    for (const i of (await this.ingresses(id)) ?? []) await this.livekit('DeleteIngress', { ingress_id: i.ingress_id ?? i.ingressId }, 'Ingress');
+  }
+
   // API de administración de LiveKit (Twirp). Sin claves configuradas no hace nada.
-  private async livekit<T>(method: string, body: { room?: string; identity?: string; names?: string[] }): Promise<T | null> {
+  private async livekit<T>(method: string, body: Record<string, unknown> & { room?: string }, service: 'RoomService' | 'Ingress' = 'RoomService'): Promise<T | null> {
     const url = this.config.get<string>('LIVEKIT_URL');
     const key = this.config.get<string>('LIVEKIT_API_KEY');
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) return null;
-    const token = new JwtService().sign({ video: { room: body.room, roomAdmin: true, roomList: true } }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
+    const video = service === 'Ingress' ? { ingressAdmin: true } : { room: body.room, roomAdmin: true, roomList: true };
+    const token = new JwtService().sign({ video }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
     try {
-      const res = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.RoomService/${method}`, {
+      const res = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.${service}/${method}`, {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       if (!res.ok) throw new Error(`LiveKit ${method}: ${res.status}`);

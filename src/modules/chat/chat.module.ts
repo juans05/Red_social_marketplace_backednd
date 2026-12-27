@@ -4,12 +4,14 @@ import { OnGatewayConnection, OnGatewayInit, WebSocketGateway } from '@nestjs/we
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Namespace, Socket } from 'socket.io';
 import { Throttle } from '@nestjs/throttler';
-import { BlockKind, UserStatus } from '@prisma/client';
+import { BlockKind, StoreStatus, UserStatus } from '@prisma/client';
 import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { PushModule } from '../push/push.module';
+import { PushService } from '../push/push.service';
 import { HIDDEN_OWNER } from '../videos/feed.service';
 
 class StartDto {
@@ -25,19 +27,25 @@ class MessagesQuery {
 const USER_CARD = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 const PAGE = 30;
 
-// Chat 1 a 1 entre amigos (se siguen mutuamente). Sin amistad o con bloqueo se puede leer el historial, no escribir.
+// Chat 1 a 1: entre amigos (se siguen mutuamente), a cualquier tienda activa, y para responder a quien te escribió.
+// Con bloqueo o sin permiso se puede leer el historial, no escribir.
 @Injectable()
 export class ChatService {
   server?: Namespace; // lo pone ChatGateway al iniciar
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly push: PushService) {}
 
   private async canWrite(a: string, b: string) {
-    const [follows, block, visible] = await Promise.all([
-      this.prisma.follow.count({ where: { OR: [{ followerId: a, followedId: b }, { followerId: b, followedId: a }] } }),
+    const [block, visible] = await Promise.all([
       this.prisma.block.findFirst({ where: { kind: BlockKind.BLOCK, OR: [{ blockerId: a, blockedId: b }, { blockerId: b, blockedId: a }] }, select: { blockerId: true } }),
       this.prisma.user.count({ where: { id: b, deletedAt: null, status: { notIn: HIDDEN_OWNER } } }), // cuenta suspendida o borrada: no recibe mensajes
     ]);
-    return follows === 2 && !block && visible === 1;
+    if (block || visible !== 1) return false;
+    const follows = await this.prisma.follow.count({ where: { OR: [{ followerId: a, followedId: b }, { followerId: b, followedId: a }] } });
+    if (follows === 2) return true;
+    // Comprador → tienda: una tienda activa recibe mensajes de cualquiera.
+    if (await this.prisma.store.count({ where: { ownerId: b, status: StoreStatus.ACTIVE } })) return true;
+    // Tienda → comprador: solo para responder a quien ya escribió, así nadie manda publicidad a desconocidos.
+    return (await this.prisma.directMessage.count({ where: { senderId: b, conversation: { members: { some: { userId: a } } } } })) > 0;
   }
 
   // Conversación existente o nueva con un amigo. La clave del par evita duplicados.
@@ -45,7 +53,7 @@ export class ChatService {
     if (me === userId) throw new BadRequestException('No puedes chatear contigo');
     const other = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null, status: { notIn: HIDDEN_OWNER } }, select: USER_CARD });
     if (!other) throw new NotFoundException('Perfil no disponible');
-    if (!(await this.canWrite(me, userId))) throw new BadRequestException({ code: 'NOT_FRIENDS', message: 'Solo puedes escribir a amigos: personas que se siguen mutuamente contigo' });
+    if (!(await this.canWrite(me, userId))) throw new BadRequestException({ code: 'CHAT_CLOSED', message: 'Solo puedes escribir a tiendas y a personas que se siguen mutuamente contigo' });
     const pairKey = [me, userId].sort().join(':');
     const c = await this.prisma.conversation.upsert({
       where: { pairKey },
@@ -119,7 +127,7 @@ export class ChatService {
     const c = await this.member(me, id);
     const text = body.trim();
     if (!text) throw new BadRequestException('Escribe un mensaje');
-    if (!(await this.canWrite(me, c.other.id))) throw new BadRequestException({ code: 'NOT_FRIENDS', message: 'Ya no pueden escribirse: deben seguirse mutuamente' });
+    if (!(await this.canWrite(me, c.other.id))) throw new BadRequestException({ code: 'CHAT_CLOSED', message: 'Ya no pueden escribirse' });
     const now = new Date();
     const [m] = await this.prisma.$transaction([
       this.prisma.directMessage.create({ data: { conversationId: id, senderId: me, body: text, createdAt: now }, select: { id: true, body: true, senderId: true, createdAt: true } }),
@@ -128,7 +136,14 @@ export class ChatService {
     ]);
     // Aviso en tiempo real a los dos (el emisor puede tener la app abierta en otro teléfono).
     this.server?.to([`u:${c.other.id}`, `u:${me}`]).emit('message', { conversationId: id, message: m });
+    // Al celular de quien recibe. Sin esperar: si Firebase falla, el mensaje igual queda enviado.
+    void this.pushMessage(me, c.other.id, id, text).catch(() => {});
     return m;
+  }
+
+  private async pushMessage(from: string, to: string, conversationId: string, text: string) {
+    const sender = await this.prisma.user.findUnique({ where: { id: from }, select: { displayName: true, username: true } });
+    await this.push.toUser(to, sender?.displayName || `@${sender?.username}`, text.length > 120 ? `${text.slice(0, 119)}…` : text, { type: 'CHAT', conversationId, senderId: from }, conversationId);
   }
 }
 
@@ -146,7 +161,7 @@ class ChatController {
   unread(@CurrentUser('id') me: string) { return this.chat.unread(me); }
 
   @Post() @HttpCode(200)
-  @ApiOperation({ summary: 'Abrir (o crear) el chat con un amigo' })
+  @ApiOperation({ summary: 'Abrir (o crear) el chat con un amigo o con una tienda' })
   start(@CurrentUser('id') me: string, @Body() dto: StartDto) { return this.chat.start(me, dto.userId); }
 
   @Get(':id/messages')
@@ -187,5 +202,5 @@ class ChatGateway implements OnGatewayInit, OnGatewayConnection {
   }
 }
 
-@Module({ imports: [AuthModule], controllers: [ChatController], providers: [ChatService, ChatGateway] })
+@Module({ imports: [AuthModule, PushModule], controllers: [ChatController], providers: [ChatService, ChatGateway] })
 export class ChatModule {}

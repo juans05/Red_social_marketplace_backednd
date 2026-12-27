@@ -25,6 +25,15 @@ run('marcas', () => {
     expect(await count()).toBe(1);
   });
 
+  it('un LIVE al aire se puede marcar; uno terminado no', async () => {
+    const tag = 'l' + Date.now().toString(36);
+    const u = await prisma.user.create({ data: { email: `${tag}@t.invalid`, passwordHash: 'x', username: `l_${tag}`, displayName: 'L' } });
+    const l = await prisma.liveSession.create({ data: { hostId: u.id, mode: 'SOCIAL', title: 't', status: 'LIVE', provider: 'livekit' } });
+    expect(await marks.set(u.id, MarkTarget.live, l.id, MarkKind.like, true)).toMatchObject({ liked: true, likes: 1 });
+    await prisma.liveSession.update({ where: { id: l.id }, data: { status: 'ENDED' } });
+    await expect(marks.set(u.id, MarkTarget.live, l.id, MarkKind.dislike, true)).rejects.toThrow('no está al aire');
+  });
+
   it('las respuestas cuelgan del comentario principal y se borran con él', async () => {
     const tag = 'r' + Date.now().toString(36);
     const mk = (n: string) => prisma.user.create({ data: { email: `${n}${tag}@t.invalid`, passwordHash: 'x', username: `${n}_${tag}`, displayName: n } });

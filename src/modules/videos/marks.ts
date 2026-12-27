@@ -1,26 +1,26 @@
 import { Controller, Delete, Get, Injectable, NotFoundException, Param, ParseEnumPipe, Put } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { ProductStatus } from '@prisma/client';
+import { LiveStatus, ProductStatus } from '@prisma/client';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { FeedService } from './feed.service';
 
-export enum MarkTarget { video = 'video', product = 'product' }
+export enum MarkTarget { video = 'video', product = 'product', live = 'live' }
 export enum MarkKind { like = 'like', dislike = 'dislike', save = 'save' }
 
 @Injectable()
 export class MarksService {
   constructor(private readonly prisma: PrismaService, private readonly feed: FeedService) {}
 
-  /** Lo que marcó quien consulta. `likes` es el total público solo en productos; en videos ya viene con el video. */
+  /** Lo que marcó quien consulta. `likes` es el total público en productos y LIVE; en videos ya viene con el video. */
   async get(userId: string | null, target: MarkTarget, id: string) {
     const [mine, liked, likes] = await Promise.all([
       this.prisma.mark.findMany({ where: { userId: userId ?? '', targetId: id }, select: { kind: true } }),
       userId && target === MarkTarget.video ? this.prisma.videoLike.count({ where: { userId, videoId: id } }) : 0,
-      target === MarkTarget.product ? this.prisma.mark.count({ where: { targetId: id, kind: 'LIKE' } }) : null,
+      target !== MarkTarget.video ? this.prisma.mark.count({ where: { targetId: id, kind: 'LIKE' } }) : null,
     ]);
     const has = (k: string) => mine.some((m) => m.kind === k);
     return { liked: target === MarkTarget.video ? liked > 0 : has('LIKE'), disliked: has('DISLIKE'), saved: has('SAVE'), likes };
@@ -36,8 +36,10 @@ export class MarksService {
     if (on) {
       const found = target === MarkTarget.video
         ? (await this.feed.assertVisible(userId, id), true)
-        : await this.prisma.product.findFirst({ where: { id, status: ProductStatus.ACTIVE }, select: { id: true } });
-      if (!found) throw new NotFoundException('Producto no disponible');
+        : target === MarkTarget.live
+          ? await this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE }, select: { id: true } })
+          : await this.prisma.product.findFirst({ where: { id, status: ProductStatus.ACTIVE }, select: { id: true } });
+      if (!found) throw new NotFoundException(target === MarkTarget.live ? 'Este LIVE no está al aire' : 'Producto no disponible');
       // Me gusta y No me gusta se excluyen.
       if (kind === MarkKind.dislike && target === MarkTarget.video) await this.feed.like(userId, id, false);
       if (kind !== MarkKind.save) await this.prisma.mark.deleteMany({ where: { userId, targetId: id, kind: k === 'LIKE' ? 'DISLIKE' : 'LIKE' } });
@@ -59,7 +61,7 @@ export class MarksController {
 
   @Get()
   @OptionalAuth()
-  @ApiOperation({ summary: 'Mis marcas sobre un video o producto' })
+  @ApiOperation({ summary: 'Mis marcas sobre un video, producto o LIVE' })
   get(@CurrentUser('id') userId: string | undefined, @Target() target: MarkTarget, @Param('id') id: string) {
     return this.marks.get(userId ?? null, target, id);
   }

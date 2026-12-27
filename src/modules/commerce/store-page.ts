@@ -73,7 +73,7 @@ export function profileError(p: StoreProfile): string | null {
   }
   if (AUTO_FAQS.length - p.faqOff.length + p.faqs.length > MAX_FAQS) return `Puedes tener hasta ${MAX_FAQS} preguntas: apaga o quita alguna`;
   const texts = [p.returns, p.waTemplate, ...p.faqs.flatMap((f) => [f.q, f.a])].filter((t): t is string => !!t);
-  if (texts.some(hasContact)) return 'Los textos de tu tienda no pueden tener enlaces ni teléfonos: el comprador te escribe con el botón de WhatsApp';
+  if (texts.some(hasContact)) return 'Los textos de tu tienda no pueden tener enlaces ni teléfonos: el comprador te escribe por el chat';
   if (texts.some(blockedComment)) return BLOCKED_COMMENT_MESSAGE;
   return null;
 }

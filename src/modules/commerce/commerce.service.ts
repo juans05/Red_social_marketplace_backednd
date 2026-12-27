@@ -570,7 +570,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       select: {
         id: true, option: true, unitPrice: true, offerId: true, expiresAt: true,
         product: { select: { id: true, title: true, images: true, currency: true, price: true } },
-        store: { select: { id: true, name: true, slug: true, whatsappNumber: true, branchPayments: true, ...PAY_SELECT, ...DELIVERY } },
+        store: { select: { id: true, name: true, slug: true, whatsappNumber: true, ownerId: true, branchPayments: true, ...PAY_SELECT, ...DELIVERY } },
         branch: { select: BRANCH_SELECT },
       },
     });
@@ -587,7 +587,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       const lines = hs.map(({ store: _s, branch: _b, ...h }) => ({ ...h, store: { id: s.id, name: s.name } }));
       return {
         // store.* ya trae el cobro y las entregas de la sucursal: las apps anteriores leen de ahí.
-        store: { id: s.id, name: s.name, slug: s.slug, yapeNumber: pay.yapeNumber, plinNumber: pay.plinNumber, ...deliveryOf(s, branch) },
+        store: { id: s.id, name: s.name, slug: s.slug, ownerId: s.ownerId, yapeNumber: pay.yapeNumber, plinNumber: pay.plinNumber, ...deliveryOf(s, branch) },
         branch: branch && { id: branch.id, name: branch.name },
         methods: payMethods(pay),
         hasCode: !!(branch?.couponCode && branch.couponAmount),
