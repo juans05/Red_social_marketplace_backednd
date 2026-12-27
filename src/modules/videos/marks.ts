@@ -21,13 +21,19 @@ export class MarksService {
     if (!(await canWatchLive(this.prisma, userId, id))) throw new NotFoundException('Este LIVE no está al aire');
   }
 
+  // La marca no guarda de qué tipo es: pedir como «producto» el id de un LIVE privado no debe mostrar su conteo.
+  private async likes(target: MarkTarget, id: string) {
+    if (target === MarkTarget.product && !(await this.prisma.product.count({ where: { id } }))) return 0;
+    return this.prisma.mark.count({ where: { targetId: id, kind: 'LIKE' } });
+  }
+
   /** Lo que marcó quien consulta. `likes` es el total público en productos y LIVE; en videos ya viene con el video. */
   async get(userId: string | null, target: MarkTarget, id: string) {
     if (target === MarkTarget.live) await this.assertLive(userId, id);
     const [mine, liked, likes] = await Promise.all([
       this.prisma.mark.findMany({ where: { userId: userId ?? '', targetId: id }, select: { kind: true } }),
       userId && target === MarkTarget.video ? this.prisma.videoLike.count({ where: { userId, videoId: id } }) : 0,
-      target !== MarkTarget.video ? this.prisma.mark.count({ where: { targetId: id, kind: 'LIKE' } }) : null,
+      target !== MarkTarget.video ? this.likes(target, id) : null,
     ]);
     const has = (k: string) => mine.some((m) => m.kind === k);
     return { liked: target === MarkTarget.video ? liked > 0 : has('LIKE'), disliked: has('DISLIKE'), saved: has('SAVE'), likes };
