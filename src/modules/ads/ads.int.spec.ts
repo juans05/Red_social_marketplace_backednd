@@ -172,11 +172,17 @@ run('Publicidad', () => {
     await ads.review(b.owner.id, b.store.id, offer.id, true);
     await ads.mine(creator.id);
     expect((await ads.mine(creator.id))[0].status).toBe('RUNNING');
-    await prisma.video.update({ where: { id: v.id }, data: { viewCount: 1000 } });
+    // El contador público no paga: solo vistas de cuentas verificadas, ajenas al trato y hechas mientras corre.
+    await prisma.video.update({ where: { id: v.id }, data: { viewCount: 1_000_000 } });
+    const day = new Date(new Date().toISOString().slice(0, 10));
+    const real = sockets.slice(0, 100).map((x) => x.data.user!.id);
+    await prisma.user.updateMany({ where: { id: { in: [creator.id, b.owner.id] } }, data: { emailVerifiedAt: new Date(), status: 'ACTIVE' } });
+    await prisma.videoView.createMany({ data: [...real, creator.id, b.owner.id, (await user()).id].map((viewerId) => ({ videoId: v.id, viewerId, day })) });
+    await prisma.videoView.create({ data: { videoId: v.id, viewerId: real[0], day: new Date(day.getTime() - 40 * 86_400_000) } });
     await prisma.adOffer.update({ where: { id: offer.id }, data: { runningSince: new Date(Date.now() - 31 * 86_400_000) } });
     await ads.mine(creator.id);
-    expect(await payouts.points(creator.id)).toMatchObject({ total: 540 }); // S/ 30 → S/ 27
-    expect(await ads.brand(b.owner.id, b.store.id)).toMatchObject({ spent: 30, committed: 0, available: 70 });
+    expect(await payouts.points(creator.id)).toMatchObject({ total: 54 }); // 100 vistas = S/ 3 → S/ 2,70
+    expect(await ads.brand(b.owner.id, b.store.id)).toMatchObject({ spent: 3, committed: 0, available: 97 });
   });
 
   it('promocionar: separa el tope, cobra una vista por persona y día, y paga la mitad a quien transmite', async () => {
@@ -212,5 +218,28 @@ run('Publicidad', () => {
     expect(await prisma.hold.findUniqueOrThrow({ where: { id: hold.id } })).toMatchObject({ liveSessionId: live.id, storeId: b.store.id });
     await ads.saveSettings(creator.id, { maxActive: 3, receiving: false, autoAds: true });
     await expect(ads.create(b.owner.id, b.store.id, campaign(b.product.id, [creator.id]))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('anuncio solo en un LIVE: solo cobra a quien está dentro de la sala', async () => {
+    const b = await brand(), host = await user();
+    await fund(b, 10);
+    await ads.promote(b.owner.id, b.store.id, { productId: b.product.id, budget: 10, inShorts: false, inSearch: false, inLive: true });
+    const live = await prisma.liveSession.create({ data: { hostId: host.id, mode: LiveMode.SOCIAL, title: 'Ad', status: LiveStatus.LIVE, startedAt: new Date(Date.now() - 901_000) } });
+    const inside = sockets[7].data.user!.id;
+    const outside = (await prisma.user.update({ where: { id: (await user()).id }, data: { emailVerifiedAt: new Date(), status: 'ACTIVE' } })).id;
+    for (const id of [inside, outside]) expect((await ads.liveAd(live.id, id)).ad).toMatchObject({ auto: true }); // el anuncio se ve igual
+    expect(await prisma.adPromoView.count({ where: { liveId: live.id, userId: outside } })).toBe(0);
+    expect(await prisma.adPromoView.count({ where: { liveId: live.id, userId: inside } })).toBe(1);
+  });
+
+  it('anuncio dicho en el LIVE: los separados de cuentas sin verificar no suman al pago', async () => {
+    const b = await brand(), creator = await user();
+    const live = await prisma.liveSession.create({ data: { hostId: creator.id, mode: LiveMode.SOCIAL, title: 'Ad', status: LiveStatus.ENDED } });
+    const real = sockets[8].data.user!.id, fake = (await user()).id;
+    for (const userId of [real, fake]) {
+      await prisma.hold.create({ data: { userId, productId: b.product.id, storeId: b.store.id, liveSessionId: live.id, unitPrice: 10, expiresAt: new Date(Date.now() + 60_000) } });
+    }
+    const cents = await (ads as any).mentionsDue({ creatorId: creator.id, price: 100, campaign: { storeId: b.store.id }, mentions: [{ liveSessionId: live.id, viewers: 0, createdAt: new Date(Date.now() - 60_000) }] });
+    expect(cents).toBe(600); // 500 base + 100 por la única persona real
   });
 });

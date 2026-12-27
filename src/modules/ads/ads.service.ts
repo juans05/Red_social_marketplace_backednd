@@ -25,6 +25,9 @@ const inHours = (h: number) => new Date(Date.now() + h * 3_600_000);
 const holding: AdOfferStatus[] = [AdOfferStatus.ACCEPTED, AdOfferStatus.DELIVERED, AdOfferStatus.DISPUTED, AdOfferStatus.RUNNING];
 const OFFER_PERSON = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
+/** Solo estas cuentas valen para lo que se paga. */
+const REAL_USER = { emailVerifiedAt: { not: null }, status: UserStatus.ACTIVE };
+
 @Injectable()
 export class AdsService {
   private readonly log = new Logger(AdsService.name);
@@ -294,7 +297,7 @@ export class AdsService {
     let cents = 0;
     for (const m of o.mentions) {
       const holds = await this.prisma.hold.findMany({
-        where: { liveSessionId: m.liveSessionId, storeId: o.campaign.storeId, createdAt: { gte: m.createdAt, lt: new Date(m.createdAt.getTime() + MENTION_WINDOW_MIN * 60_000) }, userId: { not: o.creatorId } },
+        where: { liveSessionId: m.liveSessionId, storeId: o.campaign.storeId, createdAt: { gte: m.createdAt, lt: new Date(m.createdAt.getTime() + MENTION_WINDOW_MIN * 60_000) }, userId: { not: o.creatorId }, user: REAL_USER },
         distinct: ['userId'], select: { userId: true },
       });
       const team = await Promise.all(holds.map((h) => this.access.isTeam(h.userId, o.campaign.storeId)));
@@ -397,14 +400,29 @@ export class AdsService {
     if (o) void this.notify(o.creatorId, `Ganaste S/ ${creatorGets((o.paidCents ?? 0) / 100).toFixed(2)} por «${o.campaign.productName}»`);
   }
 
+  /** Vistas que se pagan: una por persona y día, de cuentas verificadas ajenas al creador y a la marca, desde que corre. */
+  private paidViews(o: { videoId: string | null; creatorId: string; runningSince: Date | null; campaign: { storeId: string } }) {
+    const { storeId } = o.campaign;
+    return this.prisma.videoView.count({
+      where: {
+        videoId: o.videoId!, day: { gte: new Date(o.runningSince!.toISOString().slice(0, 10)) }, viewerId: { not: o.creatorId },
+        viewer: { ...REAL_USER, stores: { none: { id: storeId } }, storeMemberships: { none: { storeId, acceptedAt: { not: null } } } },
+      },
+    });
+  }
+
+  private async inRoom(liveId: string, userId: string) {
+    const sockets = (await this.live.server?.in(liveId).fetchSockets()) ?? [];
+    return sockets.some((s) => (s.data.user as { id: string } | null | undefined)?.id === userId);
+  }
+
   // ponytail: sin tarea programada; los plazos se aplican al abrir las pantallas. Con volumen, moverlo a un cron.
   private async settle(where: Prisma.AdOfferWhereInput) {
     const due = await this.prisma.adOffer.findMany({ where: { ...where, status: AdOfferStatus.DELIVERED, reviewUntil: { lt: new Date() } }, select: { id: true } });
     for (const { id } of due) await this.approve(id);
     const running = await this.prisma.adOffer.findMany({ where: { ...where, status: AdOfferStatus.RUNNING }, include: { campaign: true } });
     for (const o of running) {
-      const v = await this.prisma.video.findUnique({ where: { id: o.videoId! }, select: { viewCount: true } });
-      const cents = perViewCents(o.price, v?.viewCount ?? 0);
+      const cents = perViewCents(o.price, await this.paidViews(o));
       if (cents < o.price * 100 && o.runningSince! > inHours(-PER_VIEW_DAYS * 24)) continue;
       await this.prisma.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.RUNNING }, data: { paidCents: cents } });
       await this.pay(o.id);
@@ -458,7 +476,7 @@ export class AdsService {
       if (await this.access.isTeam(live.hostId, promo.storeId)) continue;
       const p = await this.adProduct(promo.productId);
       if (!p) continue;
-      if (viewerId && viewerId !== live.hostId) await countPromoView(this.prisma, promo, viewerId, live);
+      if (viewerId && viewerId !== live.hostId && (await this.inRoom(live.id, viewerId))) await countPromoView(this.prisma, promo, viewerId, live);
       return { ad: { ...p, big: true, auto: true } };
     }
     return { ad: null };
