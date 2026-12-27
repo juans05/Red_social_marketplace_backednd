@@ -7,6 +7,7 @@ import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { MediaModule } from '../media/media.module';
+import { nearestAgencies, places } from './places';
 import { cache } from '../../common/cache';
 import { CommerceService } from './commerce.service';
 import { BranchService } from './branches';
@@ -156,6 +157,18 @@ class StoresController {
   catalog(@Query() q: CatalogQuery) {
     const key = `catalog:${JSON.stringify([q.q?.trim(), q.cursor, q.categoryId, q.district, q.minPrice, q.maxPrice])}`;
     return cache().get(key, 30, () => this.commerce.catalog(q.q?.trim() || undefined, q.cursor, q));
+  }
+
+  @Get('ubigeo')
+  @ApiOperation({ summary: 'Departamentos, provincias y distritos' })
+  ubigeo() {
+    return places();
+  }
+
+  @Get('agencies')
+  @ApiOperation({ summary: 'Agencias Shalom más cercanas a un distrito' })
+  agencies(@Query('ubigeo') ubigeo: string) {
+    return nearestAgencies(String(ubigeo));
   }
 
   @Get('products/mine') @Auth()

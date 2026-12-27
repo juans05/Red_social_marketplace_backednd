@@ -35,6 +35,10 @@ export function pushText(type: string, p: P): { title: string; body: string } {
       return { title: 'Tu video fue retirado', body: `${p.note ?? ''}${p.suspended ? '. Tu cuenta fue suspendida.' : ''}` };
     case 'SYSTEM':
       switch (p.kind) {
+        case 'HOLD_EXPIRING':
+          return { title: 'Tu bolsa está por vencer', body: 'Te quedan menos de 5 minutos para pagar lo que separaste' };
+        case 'PAY_EXPIRING':
+          return { title: 'Tu pedido está por vencer', body: 'Te quedan menos de 10 minutos para subir tu comprobante' };
         case 'AD':
           return { title: 'Publicidad', body: String(p.message) };
         case 'COMMUNITY_PAYMENT_PENDING':

@@ -1,0 +1,2 @@
+ALTER TABLE "holds" ADD COLUMN "warnedAt" TIMESTAMP(3);
+ALTER TABLE "orders" ADD COLUMN "warnedAt" TIMESTAMP(3);

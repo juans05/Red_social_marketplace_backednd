@@ -32,6 +32,10 @@ class SearchQuery {
 class CursorQuery {
   @IsOptional() @IsString() @MaxLength(40) cursor?: string;
 }
+
+class CommentsQuery extends CursorQuery {
+  @IsOptional() @IsString() @MaxLength(40) focus?: string; // comentario al que lleva un aviso
+}
 class CommentDto {
   @IsString() @Length(1, 500) body: string;
   @IsOptional() @IsString() @MaxLength(40) replyToId?: string;
@@ -97,8 +101,8 @@ class VideosController {
 
   @Get(':id/comments')
   @OptionalAuth()
-  comments(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string, @Query() q: CursorQuery) {
-    return this.feed.comments(viewerId ?? null, id, q.cursor);
+  comments(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string, @Query() q: CommentsQuery) {
+    return this.feed.comments(viewerId ?? null, id, q.cursor, q.focus);
   }
 
   @Post(':id/comments')

@@ -217,22 +217,27 @@ export class FeedService {
   }
 
   // Comentarios: los ve quien puede ver el video. El autor del video puede borrar cualquiera; cada quien, los suyos.
-  async comments(viewerId: string | null, id: string, cursor?: string) {
+  async comments(viewerId: string | null, id: string, cursor?: string, focus?: string) {
     if (!(await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { id: true } }))) throw new NotFoundException('Video no disponible');
     const where = {
       deletedAt: null,
       user: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blockedBy: { none: { blockerId: viewerId } }, blocking: { none: { blockedId: viewerId } } }) },
     };
+    // ponytail: hasta 50 respuestas por hilo; paginarlas si algún hilo las supera.
+    const select = { ...COMMENT_SELECT, replies: { where, orderBy: { createdAt: 'asc' as const }, take: 50, select: COMMENT_SELECT } };
     const rows = await this.prisma.videoComment.findMany({
       where: { videoId: id, parentId: null, ...where },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: PAGE_SIZE * 2 + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      // ponytail: hasta 50 respuestas por hilo; paginarlas si algún hilo las supera.
-      select: { ...COMMENT_SELECT, replies: { where, orderBy: { createdAt: 'asc' }, take: 50, select: COMMENT_SELECT } },
+      select,
     });
     const items = rows.slice(0, PAGE_SIZE * 2);
-    return { items, nextCursor: rows.length > PAGE_SIZE * 2 ? items.at(-1)!.id : null };
+    const nextCursor = rows.length > PAGE_SIZE * 2 ? items.at(-1)!.id : null;
+    // Desde un aviso: el hilo de ese comentario va primero, aunque sea antiguo.
+    const hit = focus && !cursor ? await this.prisma.videoComment.findFirst({ where: { id: focus, videoId: id, ...where }, select: { id: true, parentId: true } }) : null;
+    const thread = hit && (await this.prisma.videoComment.findFirst({ where: { id: hit.parentId ?? hit.id, videoId: id, ...where }, select }));
+    return { items: thread ? [thread, ...items.filter((c) => c.id !== thread.id)] : items, nextCursor };
   }
 
   async comment(userId: string, id: string, body: string, replyToId?: string) {

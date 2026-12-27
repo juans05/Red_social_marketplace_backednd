@@ -207,8 +207,9 @@ export class CommunitiesService {
     return paidUntil;
   }
 
-  private notify(userId: string, payload: Prisma.InputJsonObject) {
-    return this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload } }).catch(() => undefined);
+  private async notify(userId: string, payload: Prisma.InputJsonObject & { communityId: string }) {
+    const c = await this.prisma.community.findUnique({ where: { id: payload.communityId }, select: { slug: true } }); // para abrirla desde el aviso
+    return this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload: { ...payload, ...(c && { slug: c.slug }) } } }).catch(() => undefined);
   }
 
   // ---------- Publicaciones ----------

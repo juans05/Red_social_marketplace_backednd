@@ -84,9 +84,9 @@ export class PushService implements OnModuleInit, OnModuleDestroy {
 
   private send(token: string, n: Row) {
     const { title, body } = pushText(n.type, n.payload ?? {});
-    // data va como texto: la app abre el LIVE o la pantalla de avisos al tocarla.
+    // data va como texto: con ella la app abre el lugar del aviso al tocarlo.
     const data: Record<string, string> = { type: n.type, notificationId: n.id };
-    for (const k of ['liveId', 'videoId', 'orderId', 'communityId', 'kind']) if (n.payload?.[k] != null) data[k] = String(n.payload[k]);
+    for (const k of ['liveId', 'videoId', 'commentId', 'orderId', 'communityId', 'slug', 'kind', 'to', 'username', 'productId', 'decision', 'status']) if (n.payload?.[k] != null) data[k] = String(n.payload[k]);
     return this.deliver(token, title, body, data);
   }
 

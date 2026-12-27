@@ -47,8 +47,13 @@ run('marcas', () => {
     const list = await feed.comments(a.id, v.id);
     expect(list.items).toHaveLength(1);
     expect(list.items[0].replies.map((r) => r.id)).toEqual([one.id, two.id]);
+    // Desde un aviso: el hilo del comentario señalado sale primero, también si hay otro más nuevo.
+    await feed.comment(b.id, v.id, 'otro');
+    const focused = await feed.comments(a.id, v.id, undefined, two.id);
+    expect(focused.items[0].id).toBe(root.id);
+    expect(focused.items).toHaveLength(2);
     expect(await prisma.notification.count({ where: { userId: b.id } })).toBe(1);
     await feed.removeComment(a.id, root.id);
-    expect((await prisma.video.findUniqueOrThrow({ where: { id: v.id } })).commentCount).toBe(0);
+    expect((await prisma.video.findUniqueOrThrow({ where: { id: v.id } })).commentCount).toBe(1); // queda el otro
   });
 });

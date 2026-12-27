@@ -56,8 +56,8 @@ export class AdsService {
     }
   }
 
-  private notify(userId: string, message: string) {
-    return this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload: { kind: 'AD', message } } }).catch((e) => this.log.warn(e));
+  private notify(userId: string, message: string, to: 'CREATOR' | 'BRAND' = 'CREATOR') {
+    return this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload: { kind: 'AD', message, to } } }).catch((e) => this.log.warn(e));
   }
 
   private async money(db: Prisma.TransactionClient, storeId: string) {
@@ -250,7 +250,7 @@ export class AdsService {
     });
     const name = done.campaign.productName;
     const message = { ACCEPT: `Un creador aceptó anunciar «${name}»`, COUNTER: `Un creador pide S/ ${done.counterPrice} por «${name}»`, REJECT: `Un creador no aceptó anunciar «${name}»` }[dto.action];
-    void this.notify(done.campaign.createdById, message);
+    void this.notify(done.campaign.createdById, message, 'BRAND');
     return { ok: true };
   }
 
@@ -263,7 +263,7 @@ export class AdsService {
       data: { status: AdOfferStatus.CANCELLED },
     });
     if (!count) throw bad('Solo se cancela un trato cerrado y con 24 horas o más de anticipación');
-    void this.notify(o.campaign.createdById, `El creador canceló el LIVE de «${o.campaign.productName}». Tu dinero vuelve al saldo`);
+    void this.notify(o.campaign.createdById, `El creador canceló el LIVE de «${o.campaign.productName}». Tu dinero vuelve al saldo`, 'BRAND');
     return { ok: true };
   }
 
@@ -340,7 +340,7 @@ export class AdsService {
       const { count } = await tx.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.ACCEPTED }, data });
       if (!count) throw new ConflictException('Ya se entregó');
     });
-    void this.notify(c.createdById, `Un creador cumplió con «${c.productName}». Tienes ${REVIEW_HOURS} horas para revisar; si no, se paga solo`);
+    void this.notify(c.createdById, `Un creador cumplió con «${c.productName}». Tienes ${REVIEW_HOURS} horas para revisar; si no, se paga solo`, 'BRAND');
     return { ok: true };
   }
 
@@ -533,7 +533,7 @@ export class AdsService {
       await tx.auditLog.create({ data: { actorId, action: ok ? 'AD_REFUND_PAY' : 'AD_REFUND_REJECT', entityType: 'ad_refund', entityId: id, after: { amount: row.amount }, reason: operation, ipAddress: ip } });
       return row;
     });
-    void this.notify(d.createdById, ok ? `Te transferimos S/ ${d.amount} de tu saldo de publicidad` : `No pudimos devolver S/ ${d.amount}: ${operation}`);
+    void this.notify(d.createdById, ok ? `Te transferimos S/ ${d.amount} de tu saldo de publicidad` : `No pudimos devolver S/ ${d.amount}: ${operation}`, 'BRAND');
     return { ok: true };
   }
 
@@ -594,7 +594,7 @@ export class AdsService {
     if (payCreator) await this.approve(o.id);
     else await this.prisma.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.DISPUTED }, data: { status: AdOfferStatus.CANCELLED } });
     await this.prisma.auditLog.create({ data: { actorId, action: payCreator ? 'AD_DISPUTE_PAY' : 'AD_DISPUTE_REFUND', entityType: 'ad_offer', entityId: o.id, ipAddress: ip } });
-    void this.notify(o.campaign.createdById, payCreator ? `Revisamos tu reclamo por «${o.campaign.productName}»: se pagó al creador` : `Aceptamos tu reclamo por «${o.campaign.productName}»: tu dinero vuelve al saldo`);
+    void this.notify(o.campaign.createdById, payCreator ? `Revisamos tu reclamo por «${o.campaign.productName}»: se pagó al creador` : `Aceptamos tu reclamo por «${o.campaign.productName}»: tu dinero vuelve al saldo`, 'BRAND');
     if (!payCreator) void this.notify(o.creatorId, `No se pagó «${o.campaign.productName}» tras revisar el reclamo`);
     return { ok: true };
   }
@@ -614,7 +614,7 @@ export class AdsService {
       await tx.auditLog.create({ data: { actorId, action: ok ? 'AD_DEPOSIT_CONFIRM' : 'AD_DEPOSIT_REJECT', entityType: 'ad_deposit', entityId: id, after: { amount: row.amount }, reason: note, ipAddress: ip } });
       return row;
     });
-    void this.notify(d.createdById, ok ? `Confirmamos tu depósito de S/ ${d.amount}` : `No pudimos confirmar tu depósito de S/ ${d.amount}: ${note}`);
+    void this.notify(d.createdById, ok ? `Confirmamos tu depósito de S/ ${d.amount}` : `No pudimos confirmar tu depósito de S/ ${d.amount}: ${note}`, 'BRAND');
     return { ok: true };
   }
 }

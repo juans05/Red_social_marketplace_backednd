@@ -192,8 +192,11 @@ export class AddressDto {
   @IsString() @Length(2, 80) name: string;
   @Transform(digits) @Matches(PHONE, { message: 'Celular inválido' }) phone: string;
   @IsString() @Length(5, 200) line: string;
-  @IsString() @Length(2, 80) district: string;
-  @IsString() @Length(2, 80) city: string;
+  // Con ubigeo, distrito y ciudad salen del código. Sin él es una app anterior, que los escribe.
+  @IsOptional() @Matches(/^\d{6}$/, { message: 'Elige departamento, provincia y distrito' }) ubigeo?: string;
+  @ValidateIf((o) => o.ubigeo === undefined) @IsString() @Length(2, 80) district?: string;
+  @ValidateIf((o) => o.ubigeo === undefined) @IsString() @Length(2, 80) city?: string;
+  @IsOptional() @IsInt({ message: 'Elige la agencia Shalom' }) agencyId?: number;
   @IsOptional() @IsString() @MaxLength(200) reference?: string;
 }
 

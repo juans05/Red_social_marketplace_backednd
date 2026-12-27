@@ -754,6 +754,7 @@ model Order {
   trackingCode         String?         @db.VarChar(80)
   idempotencyKey       String
   reservationExpiresAt DateTime?
+  warnedAt             DateTime?
   createdAt            DateTime        @default(now())
   updatedAt            DateTime        @updatedAt
 
@@ -1320,6 +1321,7 @@ model Hold {
   offerId       String?
   status        HoldStatus   @default(ACTIVE)
   expiresAt     DateTime
+  warnedAt      DateTime? // ya se avisó que está por vencer
   orderId       String?
   createdAt     DateTime     @default(now())
   user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)

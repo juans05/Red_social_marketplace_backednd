@@ -19,6 +19,7 @@ function setup(opts: { member?: { role?: CommunityRole; paidUntil: Date | null }
     community: {
       findFirst: async () => ({ id: 'c1', ownerId: opts.owner ?? 'own', price: opts.price === undefined ? 20 : opts.price, yapeNumber: '999888777', plinNumber: null }),
       update: async (a: any) => writes.counts.push(a.data),
+      findUnique: async () => ({ slug: 'mi-comunidad' }), // el aviso lleva a la comunidad
     },
     communityMember: {
       findUnique: async () =>

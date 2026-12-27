@@ -12,6 +12,7 @@ import { BRANCH_SELECT, DELIVERY, OPEN_BRANCHES, PAY_SELECT, branchCode, deliver
 import { Access, MAX_OWN_STORES, StoreAccessService, inScope } from './store-access';
 import { median, orderCollections, profileError, profileOf, readableColor, storeFaqs } from './store-page';
 import { HOLD_MINUTES, MAX_ACTIVE_HOLDS, PAY_MINUTES, buildVariants, canAdvance, deliveryCharge, discounted, holdMinutesOf, orderTotals } from './pricing';
+import { shippingAddress } from './places';
 
 type Tx = Prisma.TransactionClient;
 
@@ -83,6 +84,25 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       where: { status: OrderStatus.PENDING_PAYMENT, reservationExpiresAt: { lt: now } }, select: { id: true }, take: 200,
     });
     for (const o of orders) await this.prisma.$transaction((tx) => this.cancelOrderTx(tx, o.id, OrderStatus.PENDING_PAYMENT));
+    await this.warnExpiring(now);
+  }
+
+  // Un aviso antes de perder lo separado (5 min) o el pedido sin pagar (10 min). warnedAt se marca antes de avisar:
+  // con varias réplicas sale una sola vez, y varios separados de una persona van en un solo aviso.
+  async warnExpiring(now = new Date()) {
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    const warn = (userId: string, payload: Prisma.InputJsonObject) =>
+      this.prisma.notification.create({ data: { userId, type: NotificationType.SYSTEM, payload } }).catch((e) => this.log.warn(e));
+    const soon = { status: HoldStatus.ACTIVE, warnedAt: null, expiresAt: { gt: now, lte: at(5) } };
+    for (const { userId } of await this.prisma.hold.findMany({ where: soon, select: { userId: true }, distinct: ['userId'], take: 500 })) {
+      const { count } = await this.prisma.hold.updateMany({ where: { ...soon, userId }, data: { warnedAt: now } });
+      if (count) await warn(userId, { kind: 'HOLD_EXPIRING' });
+    }
+    const unpaid = { status: OrderStatus.PENDING_PAYMENT, warnedAt: null, reservationExpiresAt: { gt: now, lte: at(10) } };
+    for (const o of await this.prisma.order.findMany({ where: unpaid, select: { id: true, buyerId: true }, take: 200 })) {
+      const { count } = await this.prisma.order.updateMany({ where: { ...unpaid, id: o.id }, data: { warnedAt: now } });
+      if (count) await warn(o.buyerId, { kind: 'PAY_EXPIRING', orderId: o.id });
+    }
   }
 
   // ---------- Tienda ----------
@@ -681,6 +701,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     if (!payMethods(payTo(store, branch)).includes(dto.method)) {
       throw new BadRequestException({ code: 'METHOD_UNAVAILABLE', message: 'Esta tienda no recibe pagos por ese medio' });
     }
+    const address = dto.delivery?.address && dto.delivery.method !== 'PICKUP' ? await shippingAddress(dto.delivery.method, dto.delivery.address) : undefined;
     const order = await this.prisma.$transaction(async (tx) => {
       const holds = await tx.hold.findMany({
         where: { ...mine, branchId },
@@ -702,7 +723,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
           buyerId: userId, storeId: store.id, branchId, paymentMethod: dto.method, currency: holds[0].product.currency,
           subtotal: t.subtotal, discount: t.discount, total: t.total.add(fee), buyerNote: dto.note, idempotencyKey: dto.idempotencyKey,
           deliveryMethod: dto.delivery?.method, shippingFee: fee,
-          ...(dto.delivery?.address && dto.delivery.method !== 'PICKUP' && { shippingAddress: { ...dto.delivery.address } }),
+          shippingAddress: address,
           liveSessionId: holds.find((h) => h.liveSessionId)?.liveSessionId, reservationExpiresAt: new Date(now.getTime() + PAY_MINUTES * 60_000),
           items: { create: holds.map((h) => ({ productId: h.productId, titleSnapshot: h.product.title, option: h.option, unitPrice: h.unitPrice, quantity: 1, lineTotal: h.unitPrice })) },
         },
@@ -777,7 +798,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.order.updateMany({
         where: { id: orderId, status: OrderStatus.PAYMENT_UNDER_REVIEW },
-        data: approve ? { status: OrderStatus.PAID } : { status: OrderStatus.PENDING_PAYMENT, reservationExpiresAt: new Date(Date.now() + PAY_MINUTES * 60_000) },
+        data: approve ? { status: OrderStatus.PAID } : { status: OrderStatus.PENDING_PAYMENT, reservationExpiresAt: new Date(Date.now() + PAY_MINUTES * 60_000), warnedAt: null },
       });
       if (!count) throw new ConflictException('Este pedido no tiene un comprobante por revisar');
       await tx.paymentAttempt.updateMany({

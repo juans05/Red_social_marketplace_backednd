@@ -101,7 +101,7 @@ describe('CommerceService.sweep', () => {
       product: { update: async (a: any) => increments.push(a) },
     };
     const prisma = {
-      hold: { findMany: async () => [{ id: 'h1' }] },
+      hold: { findMany: async () => [{ id: 'h1' }], updateMany: async () => ({ count: 0 }) }, // sin nada por vencer
       order: { findMany: async () => [] },
       $transaction: (fn: any) => fn(tx),
     };
