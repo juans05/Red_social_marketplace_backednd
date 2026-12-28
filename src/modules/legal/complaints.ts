@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, Header, Headers, HttpCode, Injectable, Logger, NotFoundException, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, ForbiddenException, Get, Header, Headers, HttpCode, Injectable, Logger, NotFoundException, Param, ParseIntPipe, Post, Put, Query, Ip } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeEndpoint, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -78,7 +78,7 @@ export class ComplaintsService {
   private readonly log = new Logger(ComplaintsService.name);
   constructor(private readonly prisma: PrismaService, private readonly mail: MailService, private readonly config: ConfigService) {}
 
-  async create(dto: ComplaintDto) {
+  async create(dto: ComplaintDto, ip = '') {
     const c = await this.prisma.complaint.create({
       data: { ...dto, email: dto.email.trim().toLowerCase(), phone: dto.phone || null, guardianName: dto.guardianName || null, amount: dto.amount || null },
     });
@@ -106,8 +106,8 @@ export class ComplaintsService {
     // Tope de 3 constancias por día al mismo correo: el formulario no sirve para llenar el buzón de otra persona.
     const today = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     await Promise.allSettled([
-      today > 3 || !anonymousMail.take('all') ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Ventigo`, pre(receipt), receipt),
-      inbox && complaintInboxMail.take('all') ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error(inbox ? 'tope diario de avisos de reclamos' : 'RECLAMOS_EMAIL no configurado')),
+      today > 3 || !anonymousMail(ip) ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Ventigo`, pre(receipt), receipt),
+      inbox && complaintInboxMail.take(ip) ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error(inbox ? 'tope diario de avisos de reclamos' : 'RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
     return { n, email: c.email, summary };
   }
@@ -142,10 +142,10 @@ export class ComplaintsPageController {
   @Post() @HttpCode(200) @ApiExcludeEndpoint()
   @Throttle({ default: { limit: 5, ttl: 3_600_000 } })
   @Header('Content-Type', 'text/html; charset=utf-8') @Header('Content-Security-Policy', CSP)
-  async submit(@Body() dto: ComplaintDto, @Headers('sec-fetch-site') site?: string) {
+  async submit(@Body() dto: ComplaintDto, @Ip() ip: string, @Headers('sec-fetch-site') site?: string) {
     // Solo desde nuestro propio formulario: otra web no puede enviar una hoja a nombre del visitante.
     if (site && site !== 'same-origin') throw new ForbiddenException('Envía la hoja desde el formulario de Ventigo');
-    const { n, email, summary } = await this.complaints.create(dto);
+    const { n, email, summary } = await this.complaints.create(dto, ip);
     return shell('Reclamo registrado', `<h1>Registramos tu hoja N.º ${n}</h1>
 <p>Te enviamos la constancia a <b>${esc(email)}</b>. <b>Guarda o imprime esta página</b>: es la copia de tu hoja.</p>
 <pre style="white-space:pre-wrap;font-family:inherit">${esc(summary)}</pre><p><a href="/legal">Volver</a></p>`);

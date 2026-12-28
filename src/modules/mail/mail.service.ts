@@ -5,9 +5,13 @@ import { Cap } from '../../common/cap';
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // Correos que cualquiera puede provocar sin sesión (registro, lista de espera, reclamos): topes por día para que
-// no agoten la cuota de Resend y siempre queden envíos para recuperar contraseñas.
-export const anonymousMail = new Cap(50, 86_400_000);
-export const complaintInboxMail = new Cap(20, 86_400_000);
+// no agoten la cuota de Resend y siempre queden envíos para recuperar contraseñas. El tope es por IP, para que una
+// sola persona no deje sin correos al resto (10: hay operadoras con muchos celulares tras la misma IP); el total es el respaldo.
+const perIp = new Cap(10, 86_400_000);
+const total = new Cap(80, 86_400_000);
+export const anonymousMail = (ip: string) => perIp.take(ip) && total.take('all');
+// Aviso de reclamo a nuestra bandeja: sin tope total, para que nadie pueda silenciar los reclamos de otros.
+export const complaintInboxMail = new Cap(10, 86_400_000);
 
 // Envío por la API HTTP de Resend (https://resend.com/docs/api-reference/emails/send-email).
 @Injectable()

@@ -1,5 +1,6 @@
 import { VideoStatus } from '@prisma/client';
 import { Cap } from '../common/cap';
+import { anonymousMail } from './mail/mail.service';
 import { holdLimitReached } from './commerce/hold-limit';
 import { PayoutsService } from './payouts/payouts.service';
 import { AiModerationService } from './videos/ai-moderation.service';
@@ -9,6 +10,13 @@ describe('Cap', () => {
   it('deja pasar hasta el tope y vuelve a empezar al terminar la ventana', () => {
     const c = new Cap(2, 1000);
     expect([c.take('a', 0), c.take('a', 1), c.take('a', 2), c.take('b', 2), c.take('a', 1001)]).toEqual([true, true, false, true, true]);
+  });
+});
+
+describe('correos sin sesión', () => {
+  it('una sola IP no deja sin correos a las demás', () => {
+    const one = Array.from({ length: 100 }, () => anonymousMail('1.1.1.1')).filter(Boolean);
+    expect([one.length, anonymousMail('2.2.2.2')]).toEqual([10, true]);
   });
 });
 

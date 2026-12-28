@@ -42,7 +42,7 @@ export class AuthService {
     private mail: MailService,
   ) {}
 
-  async register(dto: RegisterDto) {
+  async register(dto: RegisterDto, ip = '') {
     if (!isAdult(dto.birthDate)) throw new BadRequestException('Ventigo es solo para mayores de 18 años');
     const { username } = dto;
     if (await this.prisma.user.findUnique({ where: { email: dto.email }, select: { id: true } }))
@@ -55,7 +55,7 @@ export class AuthService {
     });
     // Si el correo falla, la cuenta igual se crea y el usuario puede pedir reenvío.
     // Sin cupo de correos anónimos la cuenta igual se crea: puede pedir el código desde su perfil.
-    if (anonymousMail.take('all')) this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
+    if (anonymousMail(ip)) this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
     return { user, ...(await this.issueTokens(user.id, false)) };
   }
 

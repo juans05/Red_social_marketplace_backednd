@@ -1,4 +1,4 @@
-import { Controller, Post, Body, Get, HttpCode, HttpStatus, Query } from '@nestjs/common';
+import { Controller, Post, Body, Get, HttpCode, HttpStatus, Query, Ip } from '@nestjs/common';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
@@ -21,8 +21,8 @@ export class AuthController {
   @Post('register')
   @Throttle(STRICT)
   @ApiOperation({ summary: 'Crear cuenta (envía código de verificación al correo)' })
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+  register(@Body() dto: RegisterDto, @Ip() ip: string) {
+    return this.authService.register(dto, ip);
   }
 
   @Get('username-available')

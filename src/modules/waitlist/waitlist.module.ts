@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { Body, Controller, Get, Header, HttpCode, Injectable, Logger, Module, Param, Post, ServiceUnavailableException, ConflictException } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Injectable, Logger, Module, Param, Post, ServiceUnavailableException, ConflictException, Ip } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeEndpoint, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
@@ -60,13 +60,13 @@ export class WaitlistService {
    * Siempre responde igual: la web no revela si un correo ya estaba inscrito. Cualquiera puede escribir un correo ajeno,
    * así que nada cambia hasta que el dueño confirma: un inscrito no cambia de perfil y una baja sigue siendo baja.
    */
-  async join(dto: JoinDto) {
+  async join(dto: JoinDto, ip = '') {
     const email = dto.email.trim().toLowerCase();
     const e = await this.prisma.waitlistEntry.findUnique({ where: { email } });
     if (e?.confirmedAt && !e.unsubscribedAt) return { ok: true };
     // Un correo de confirmación por hora: el formulario no sirve para llenar el buzón de otra persona.
     if (e && Date.now() - e.confirmMailAt.getTime() < HOUR) return { ok: true };
-    if (!anonymousMail.take('all')) throw new ServiceUnavailableException('No pudimos enviarte el correo. Intenta mañana.');
+    if (!anonymousMail(ip)) throw new ServiceUnavailableException('No pudimos enviarte el correo. Intenta mañana.');
     const token = randomBytes(24).toString('hex'); // enlace nuevo: los de correos anteriores dejan de servir
     const row = e
       ? await this.prisma.waitlistEntry.update({ where: { id: e.id }, data: { role: dto.role, token, confirmMailAt: new Date() } })
@@ -181,8 +181,8 @@ class WaitlistController {
   @HttpCode(200)
   @Throttle({ default: { limit: 5, ttl: 600_000 } })
   @ApiOperation({ summary: 'Inscribirse en la lista de espera: llega un correo para confirmar' })
-  join(@Body() dto: JoinDto) {
-    return this.waitlist.join(dto);
+  join(@Body() dto: JoinDto, @Ip() ip: string) {
+    return this.waitlist.join(dto, ip);
   }
 }
 
