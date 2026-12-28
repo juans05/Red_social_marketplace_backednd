@@ -1,11 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomUUID } from 'crypto';
 import { CodePurpose, Prisma, User, UserRole, UserStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { MailService } from '../mail/mail.service';
+import { anonymousMail, MailService } from '../mail/mail.service';
 import { CodesService } from './codes.service';
 import { base32, newTotpSecret, seal, unseal, verifyTotp } from './totp';
 import { RegisterDto } from './dto/register.dto';
@@ -54,7 +54,8 @@ export class AuthService {
       select: PUBLIC_USER,
     });
     // Si el correo falla, la cuenta igual se crea y el usuario puede pedir reenvío.
-    this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
+    // Sin cupo de correos anónimos la cuenta igual se crea: puede pedir el código desde su perfil.
+    if (anonymousMail.take('all')) this.sendVerification(user.id, user.email).catch((e) => this.log.error(`No se envió la verificación a ${user.id}: ${e.message}`));
     return { user, ...(await this.issueTokens(user.id, false)) };
   }
 
@@ -145,7 +146,9 @@ export class AuthService {
     }
     const passwordHash = await bcrypt.hash(dto.password, 12);
     // Recibir el código prueba control del correo, así que también lo da por verificado.
-    await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, emailVerifiedAt: user.emailVerifiedAt ?? new Date() } });
+    // Si el correo no estaba confirmado, quien creó la cuenta pudo no ser su dueño: se quita su MFA.
+    await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, emailVerifiedAt: user.emailVerifiedAt ?? new Date(), ...(!user.emailVerifiedAt && { mfaSecret: null, mfaEnabledAt: null }) } });
+    await this.prisma.pushToken.deleteMany({ where: { userId: user.id } }); // el teléfono de quien tenía la contraseña deja de recibir avisos
     await this.revokeAllTokens(user.id); // cierra todas las sesiones abiertas con la contraseña anterior
     return { message: 'Contraseña actualizada. Inicia sesión de nuevo.' };
   }
@@ -156,6 +159,7 @@ export class AuthService {
   async mfaSetup(userId: string, password: string) {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.mfaEnabledAt) throw new ConflictException('MFA ya está activo');
+    if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo antes de activar la verificación en dos pasos' });
     if (!(await bcrypt.compare(password, user.passwordHash))) throw new BadRequestException('Contraseña incorrecta');
     const secret = newTotpSecret();
     await this.prisma.user.update({ where: { id: userId }, data: { mfaSecret: seal(secret, this.mfaKey()) } });
@@ -167,6 +171,7 @@ export class AuthService {
   async mfaEnable(userId: string, code: string) {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (user.mfaEnabledAt) throw new ConflictException('MFA ya está activo');
+    if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo antes de activar la verificación en dos pasos' });
     if (!user.mfaSecret || !verifyTotp(this.mfaSecretOf(user), code)) throw new BadRequestException('Código MFA incorrecto');
     await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabledAt: new Date() } });
     await this.revokeAllTokens(userId); // las sesiones previas no tenían MFA

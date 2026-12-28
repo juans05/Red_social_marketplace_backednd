@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, ProductStatus, StoreRole, StoreStatus, VerificationStatus, VideoStatus, Visibility } from '@prisma/client';
+import { Prisma, ProductStatus, StoreRole, StoreStatus, VerificationStatus, VideoStatus, Visibility, ReportStatus, ReportTargetType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { Cap } from '../../common/cap';
 import { CloudinaryService } from '../media/cloudinary.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CreateVideoDto } from './dto/create-video.dto';
@@ -40,6 +41,8 @@ export const fingerprintOf = (r: { bytes: number; duration?: number; width?: num
 
 @Injectable()
 export class VideosService {
+  private readonly songChecks = new Cap(DAILY_VIDEO_LIMIT + 5, 86_400_000);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cloudinary: CloudinaryService,
@@ -69,14 +72,19 @@ export class VideosService {
       dto.coverPublicId ? this.cloudinary.verifyUpload(user.id, 'cover', dto.coverPublicId) : null,
     ]);
     const fingerprint = fingerprintOf(video);
+    // Una portada es de un solo video: compartida, borrar uno dejaba al otro sin imagen.
+    if (cover && (await this.prisma.video.count({ where: { thumbnailUrl: { contains: cover.public_id } } }))) {
+      throw new BadRequestException({ code: 'MEDIA_IN_USE', message: 'Esa portada ya se usa en otro video. Elige la imagen de nuevo' });
+    }
     // Bloquea el archivo si moderación ya lo rechazó (aunque luego se borrara) o si ya está publicado.
     const prior = await this.prisma.video.findFirst({
-      where: { fingerprint, OR: [{ status: VideoStatus.REJECTED }, { deletedAt: null }] },
+      where: { fingerprint, OR: [{ status: { in: [VideoStatus.REJECTED, VideoStatus.PENDING_REVIEW] } }, { deletedAt: null }] },
       select: { status: true, ownerId: true },
     });
     if (prior) {
-      void this.cloudinary.destroy('video', video.public_id);
-      if (cover) void this.cloudinary.destroy('image', cover.public_id);
+      // Nunca borrar un archivo que ya usa un video: reenviar el mismo publicId borraba el publicado.
+      if (!(await this.prisma.video.count({ where: { mediaProviderId: video.public_id } }))) void this.cloudinary.destroy('video', video.public_id);
+      if (cover) void this.cloudinary.destroy('image', cover.public_id); // arriba ya se vio que ningún video la usa
       throw new BadRequestException(
         prior.status === VideoStatus.REJECTED ? { code: 'CONTENT_BLOCKED', message: 'Este video fue retirado por infringir las normas y no puede volver a publicarse' }
         : prior.ownerId === user.id ? { code: 'CONTENT_DUPLICATE', message: 'Ya publicaste este video' }
@@ -84,6 +92,10 @@ export class VideosService {
       );
     }
     // Con música de un autor no se publica. Con «Quitar el sonido» sí: la canción ya no se oye.
+    // Cada consulta de música cuesta, también las que terminan en rechazo.
+    if (!dto.muteAudio && !this.songChecks.take(user.id)) {
+      throw new HttpException({ code: 'VIDEO_DAILY_LIMIT', message: 'Demasiados intentos con sonido hoy. Activa «Quitar el sonido» o prueba mañana' }, HttpStatus.TOO_MANY_REQUESTS);
+    }
     const song = dto.muteAudio ? null : await this.ai.findSong(video.public_id, video.duration ?? null);
     if (song) {
       // El archivo no se borra: la app lo subió antes y lo reusa al reintentar sin sonido.
@@ -153,6 +165,13 @@ export class VideosService {
     const v = await this.prisma.video.findFirst({ where: { id, deletedAt: null } });
     // 404 también para videos ajenos: no revelar que existen (TC-SEC-001).
     if (!v || v.ownerId !== user.id) throw new NotFoundException('Video no disponible');
+    // En revisión o denunciado: se oculta, pero queda para moderación (borrar antes no evita la falta).
+    const underReview = v.status === VideoStatus.PENDING_REVIEW || v.status === VideoStatus.PROCESSING
+      || (await this.prisma.report.count({ where: { targetType: ReportTargetType.VIDEO, targetId: id, status: { in: [ReportStatus.OPEN, ReportStatus.IN_REVIEW] } } })) > 0;
+    if (underReview) {
+      await this.prisma.video.update({ where: { id }, data: { deletedAt: new Date() } });
+      return { message: 'Video eliminado' };
+    }
     // Un video rechazado conserva su estado al borrarse: su huella debe seguir bloqueando resubidas.
     await this.prisma.video.update({
       where: { id },
@@ -160,7 +179,10 @@ export class VideosService {
     });
     if (v.mediaProviderId) void this.cloudinary.destroy('video', v.mediaProviderId);
     const cover = this.cloudinary.publicIdFromUrl(v.thumbnailUrl);
-    if (cover && cover !== v.mediaProviderId) void this.cloudinary.destroy('image', cover);
+    // Videos anteriores podían compartir portada: solo se borra si nadie más la usa.
+    if (cover && cover !== v.mediaProviderId && !(await this.prisma.video.count({ where: { id: { not: id }, status: { not: VideoStatus.REMOVED }, thumbnailUrl: { contains: cover } } }))) {
+      void this.cloudinary.destroy('image', cover);
+    }
     return { message: 'Video eliminado' };
   }
 }

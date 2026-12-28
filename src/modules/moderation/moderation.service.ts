@@ -15,6 +15,7 @@ import { STRIKES_TO_SUSPEND, STRIKE_WINDOW_DAYS } from './strikes';
 export { STRIKES_TO_SUSPEND, STRIKE_WINDOW_DAYS };
 export const REPORTS_TO_HIDE = 3; // denuncias distintas que ocultan un video hasta revisarlo
 export const COPYRIGHT_CLAIMS_PER_DAY = 5; // freno a denuncias falsas en masa
+export const INSTANT_HIDES_PER_DAY = 3; // pasado esto, las denuncias de la misma persona ya no ocultan solas
 // Motivos graves: basta una denuncia para ocultar el video mientras se revisa.
 const HIDE_ON_FIRST_REPORT: ReportReason[] = [ReportReason.COPYRIGHT, ReportReason.MINOR_SAFETY, ReportReason.SEXUAL_CONTENT];
 const OPEN = [ReportStatus.OPEN, ReportStatus.IN_REVIEW];
@@ -54,7 +55,10 @@ export class ModerationService {
       throw e;
     }
     const open = await this.prisma.report.count({ where: { targetType: ReportTargetType.VIDEO, targetId: video.id, status: { in: OPEN } } });
-    if (HIDE_ON_FIRST_REPORT.includes(dto.reason) || open >= REPORTS_TO_HIDE) {
+    const instant = HIDE_ON_FIRST_REPORT.includes(dto.reason) && (await this.prisma.report.count({
+      where: { reporterId: user.id, targetType: ReportTargetType.VIDEO, reason: { in: HIDE_ON_FIRST_REPORT }, createdAt: { gt: new Date(Date.now() - 86_400_000) } },
+    })) <= (dto.reason === ReportReason.COPYRIGHT ? COPYRIGHT_CLAIMS_PER_DAY : INSTANT_HIDES_PER_DAY);
+    if (instant || open >= REPORTS_TO_HIDE) {
       await this.prisma.video.updateMany({ where: { id: video.id, status: VideoStatus.READY }, data: { status: VideoStatus.PENDING_REVIEW } });
     } else {
       // Denunciado en su periodo de prueba: no llega a «Para ti» hasta que moderación lo revise.
@@ -70,8 +74,13 @@ export class ModerationService {
   // Cola de revisión: lo denunciado primero, luego lo que espera aprobación y al final lo ya publicado
   // que nadie revisó todavía (se aprueba para sacarlo de la cola o se retira).
   async queue() {
+    const reported = await this.prisma.report.findMany({ where: { targetType: ReportTargetType.VIDEO, status: { in: OPEN } }, select: { targetId: true }, take: 500 });
     const videos = await this.prisma.video.findMany({
-      where: { deletedAt: null, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] },
+      where: { OR: [
+        { deletedAt: null, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] },
+        // Borrados por su autor mientras esperaban revisión o con denuncias: igual hay que decidir.
+        { deletedAt: { not: null }, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null, id: { in: reported.map((r) => r.targetId) } }] },
+      ] },
       orderBy: [{ status: 'asc' }, { createdAt: 'asc' }], // el enum ordena PENDING_REVIEW antes que READY
       take: 100,
       select: {
@@ -93,7 +102,8 @@ export class ModerationService {
   async approve(actorId: string, id: string, dto: ApproveDto, ip: string) {
     const video = await this.prisma.$transaction(async (tx) => {
       // Condicional: si dos moderadores deciden a la vez, solo gana uno.
-      const unreviewed = { id, deletedAt: null, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] };
+      // Incluye los que su autor borró mientras esperaban: aprobar solo cierra las denuncias, no los restaura.
+      const unreviewed = { id, OR: [{ status: VideoStatus.PENDING_REVIEW }, { status: VideoStatus.READY, reviewedAt: null }] };
       const before = await tx.video.findFirst({ where: unreviewed, select: { status: true } });
       const { count } = await tx.video.updateMany({
         where: unreviewed,
@@ -120,7 +130,7 @@ export class ModerationService {
     const strike = dto.strike ?? true;
     const result = await this.prisma.$transaction(async (tx) => {
       const v = await tx.video.findFirst({
-        where: { id, deletedAt: null, status: { in: [VideoStatus.PENDING_REVIEW, VideoStatus.READY] } },
+        where: { id, status: { in: [VideoStatus.PENDING_REVIEW, VideoStatus.READY] } }, // aunque su autor ya lo haya borrado
         select: { id: true, ownerId: true, status: true, mediaProviderId: true, thumbnailUrl: true },
       });
       if (!v) throw new NotFoundException('Video no disponible');
@@ -153,7 +163,9 @@ export class ModerationService {
     if (dto.reason === ReportReason.COPYRIGHT) return { id, status: VideoStatus.REJECTED, ownerSuspended: result.suspended };
     if (result.v.mediaProviderId) void this.cloudinary.destroy('video', result.v.mediaProviderId);
     const cover = this.cloudinary.publicIdFromUrl(result.v.thumbnailUrl);
-    if (cover && cover !== result.v.mediaProviderId) void this.cloudinary.destroy('image', cover);
+    if (cover && cover !== result.v.mediaProviderId && !(await this.prisma.video.count({ where: { id: { not: id }, status: { not: VideoStatus.REMOVED }, thumbnailUrl: { contains: cover } } }))) {
+      void this.cloudinary.destroy('image', cover);
+    }
     return { id, status: VideoStatus.REJECTED, ownerSuspended: result.suspended };
   }
 

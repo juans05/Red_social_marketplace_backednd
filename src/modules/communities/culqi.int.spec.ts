@@ -32,7 +32,7 @@ const url = process.env.TEST_DATABASE_URL;
     const c = await prisma.community.create({
       data: { ownerId: owner.id, slug: `c-${tag}`, name: 'Club', price: 20, culqiPublicKey: 'pk_test_abc123', culqiSecretEnc: seal('secreto', 'sk_test_xyz789') },
     });
-    const token = paySession('secreto', member.id, c.id);
+    const token = paySession('secreto', member.id, c.id, 2000);
     expect(await culqi.page(token, 'https://x/pay')).toContain('pk_test_abc123');
 
     reply = () => new Response(JSON.stringify({ action_code: 'REVIEW' }), { status: 200 });
@@ -50,6 +50,6 @@ const url = process.env.TEST_DATABASE_URL;
   });
 
   it('rechaza un enlace alterado o de otro servidor', async () => {
-    await expect(culqi.charge(paySession('otro', 'u', 'c'), { tokenId: 'tkn_test_1', email: 'a@b.pe' })).rejects.toThrow('venció');
+    await expect(culqi.charge(paySession('otro', 'u', 'c', 500), { tokenId: 'tkn_test_1', email: 'a@b.pe' })).rejects.toThrow('venció');
   });
 });

@@ -48,7 +48,7 @@ export class CulqiService {
     const secret = this.need();
     const c = await this.payable(id);
     if (c.ownerId === userId) throw new BadRequestException('Eres el dueño de esta comunidad');
-    return { url: `${base}/pay/culqi/${paySession(secret, userId, c.id)}` };
+    return { url: `${base}/pay/culqi/${paySession(secret, userId, c.id, c.cents)}` };
   }
 
   private async payable(id: string) {
@@ -70,10 +70,17 @@ export class CulqiService {
     return s;
   }
 
+  // El monto que se cobra es el que la persona vio: si el dueño cambió el precio, hay que abrir otra página.
+  private async quoted(s: { c: string; a: number }) {
+    const c = await this.payable(s.c);
+    if (c.cents !== s.a) throw new BadRequestException('El precio cambió. Vuelve a abrir el pago desde la app');
+    return c;
+  }
+
   /** La página que abre la app: Checkout de Culqi (tarjeta y Yape) + autenticación 3DS. */
   async page(token: string, url: string) {
     const s = this.session(token);
-    const [c, u] = await Promise.all([this.payable(s.c), this.prisma.user.findUniqueOrThrow({ where: { id: s.u }, select: { email: true } })]);
+    const [c, u] = await Promise.all([this.quoted(s), this.prisma.user.findUniqueOrThrow({ where: { id: s.u }, select: { email: true } })]);
     const cfg = { pk: c.culqiPublicKey, title: c.name.slice(0, 40), amount: c.cents, email: u.email, chargeUrl: `${url}/charge`, returnUrl: url };
     return payPage(cfg);
   }
@@ -81,7 +88,7 @@ export class CulqiService {
   /** La página manda el token de Culqi; el monto y la cuenta se toman de la BD, nunca del teléfono. */
   async charge(token: string, dto: CulqiChargeDto) {
     const s = this.session(token);
-    const c = await this.payable(s.c);
+    const c = await this.quoted(s);
     const u = await this.prisma.user.findUniqueOrThrow({ where: { id: s.u }, select: { displayName: true, phone: true } });
     const r = await culqiCharge(unseal(this.need(), c.culqiSecretEnc!), {
       amount: c.cents, description: `Membresía ${c.name}`.slice(0, 80), metadata: { communityId: c.id, userId: s.u }, ...culqiBody(dto, u),

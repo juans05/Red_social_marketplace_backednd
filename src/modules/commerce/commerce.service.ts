@@ -1,3 +1,4 @@
+import { holdLimitReached } from './hold-limit';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import {
   HoldStatus, LiveMode, LiveStatus, NotificationType, OrderStatus, PaymentAttemptStatus, PaymentMethod, Prisma, ProductStatus, StoreStatus, UserRole, VerificationStatus,
@@ -517,8 +518,7 @@ export class CommerceService implements OnModuleInit, OnModuleDestroy {
       if (!p) throw new NotFoundException('Producto no disponible');
       if (await this.access.isTeam(userId, p.storeId)) throw new BadRequestException({ code: 'OWN_PRODUCT', message: 'Este producto es de tu tienda, por eso no puedes separarlo. Para probar la compra, entra con otra cuenta' });
       if (p.options.length && !p.options.includes(dto.option ?? '')) throw new BadRequestException({ code: 'OPTION_REQUIRED', message: 'Elige una opción' });
-      const active = await tx.hold.count({ where: { userId, status: HoldStatus.ACTIVE } });
-      if (active >= MAX_ACTIVE_HOLDS) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
+      if (await holdLimitReached(tx, userId)) throw new ConflictException({ code: 'HOLD_LIMIT', message: `Puedes tener hasta ${MAX_ACTIVE_HOLDS} separados a la vez. Paga o quita alguno` });
 
       const live = dto.liveSessionId
         ? await tx.liveSession.findFirst({ where: { id: dto.liveSessionId, status: LiveStatus.LIVE }, select: { id: true, hostId: true, settings: true, storeId: true, sellers: { where: { removedAt: null }, select: { storeId: true, branchId: true } } } })

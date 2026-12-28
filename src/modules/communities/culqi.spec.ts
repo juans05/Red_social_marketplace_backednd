@@ -8,7 +8,7 @@ describe('culqi', () => {
     expect(() => unseal('b', s)).toThrow();
   });
   it('la sesión de pago no se puede alterar y vence', () => {
-    const t = paySession('a', 'u1', 'c1', 0);
+    const t = paySession('a', 'u1', 'c1', 500, 0);
     expect(readSession('a', t, 1000)).toMatchObject({ u: 'u1', c: 'c1' });
     expect(readSession('b', t, 1000)).toBeNull();
     const [, mac] = t.split('.');

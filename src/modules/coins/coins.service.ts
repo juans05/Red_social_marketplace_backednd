@@ -54,7 +54,7 @@ export class CoinsService {
     // Cuentas antiguas sin fecha: entraron aceptando los Términos (solo mayores de 18); el DNI se pide al retirar.
     if (u.birthDate && !isAdult(u.birthDate.toISOString().slice(0, 10))) throw new ForbiddenException('Para comprar monedas debes tener 18 años');
     const p = await this.prisma.coinPurchase.create({ data: { userId, coins: pack.coins, amountCents: pack.cents }, select: { id: true } });
-    return { url: `${base}/pay/coins/${paySession(secret, userId, p.id)}` };
+    return { url: `${base}/pay/coins/${paySession(secret, userId, p.id, pack.cents)}` };
   }
 
   private async purchase(token: string) {

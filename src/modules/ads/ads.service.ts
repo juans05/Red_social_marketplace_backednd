@@ -337,6 +337,8 @@ export class AdsService {
     await this.serial(async (tx) => {
       const liveId = data.liveSessionId as string | undefined;
       if (liveId && (await tx.adOffer.count({ where: { liveSessionId: liveId } }))) throw bad('Ese LIVE ya se usó en otra campaña');
+      const shortId = data.videoId as string | undefined;
+      if (shortId && (await tx.adOffer.count({ where: { videoId: shortId } }))) throw bad('Ese short ya se usó en otra campaña');
       const { count } = await tx.adOffer.updateMany({ where: { id: o.id, status: AdOfferStatus.ACCEPTED }, data });
       if (!count) throw new ConflictException('Ya se entregó');
     });

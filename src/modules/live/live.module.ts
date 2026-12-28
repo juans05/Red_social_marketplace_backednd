@@ -71,7 +71,7 @@ class LiveController {
   }
 
   @Post('lives/:id/token') @OptionalAuth() @HttpCode(200)
-  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @ApiOperation({ summary: 'Token de LiveKit para ver (o transmitir si eres quien lo creó)' })
   token(@CurrentUser() user: AuthUser | undefined, @Param('id') id: string) {
     return this.live.token(user ?? null, id);
@@ -312,7 +312,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 
   @SubscribeMessage('chat')
   async chat(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; body?: string; replyToId?: string }) {
-    const user = await this.user(socket);
+    const user = await this.writer(socket);
     if (!user) return { ok: false, error: 'Inicia sesión para comentar' };
     if (typeof body?.liveId !== 'string' || typeof body.body !== 'string') return { ok: false };
     try {
@@ -323,6 +323,17 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
       this.log.warn(e);
       return { ok: false, error: 'No se pudo separar. Inténtalo de nuevo' };
     }
+  }
+
+  // La identidad del socket se fija al entrar: antes de escribir se comprueba que la cuenta siga activa y con
+  // alguna sesión abierta (suspendida o con la contraseña cambiada, deja de poder escribir).
+  private async writer(socket: Socket) {
+    const user = await this.user(socket);
+    if (!user) return null;
+    const ok = await this.prisma.user.count({
+      where: { id: user.id, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] }, sessions: { some: { revokedAt: null } } },
+    });
+    return ok ? user : null;
   }
 
   // Corazones al estilo TikTok: solo se reparten a la sala, no se guardan.
@@ -341,7 +352,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
   // Talla elegida en el aviso «¿Qué talla?» de «Comenta y es tuyo».
   @SubscribeMessage('hold')
   async hold(@ConnectedSocket() socket: Socket, @MessageBody() body: { liveId?: string; productId?: string; option?: string }) {
-    const user = await this.user(socket);
+    const user = await this.writer(socket);
     if (!user) return { ok: false, error: 'Inicia sesión para separar' };
     if (typeof body?.liveId !== 'string' || typeof body.productId !== 'string') return { ok: false };
     const option = typeof body.option === 'string' ? body.option.slice(0, 70) : undefined;

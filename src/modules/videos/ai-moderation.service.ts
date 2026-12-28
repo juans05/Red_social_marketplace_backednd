@@ -48,7 +48,7 @@ export function mutedUrl(playbackUrl: string) {
   return playbackUrl.includes('/ac_none/') ? playbackUrl : playbackUrl.replace('/upload/', '/upload/ac_none/');
 }
 
-type Frame = { b64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; score: number };
+type Frame = { b64: string; mime: 'image/jpeg' | 'image/png' | 'image/webp'; score: number; doubtful?: boolean };
 
 const POLICY = `Eres moderador de Ventigo, una red social y tienda en vivo para mayores de 18 años en Perú.
 Revisa las fotos de un video corto y decide si se puede publicar.
@@ -126,16 +126,20 @@ export class AiModerationService implements OnModuleInit {
     for (let i = 0; i < urls.length; i += 6) {
       const batch = await Promise.all(urls.slice(i, i + 6).map((u) => this.scoreFrame(u)));
       for (const { frame, scores } of batch) {
-        frames.push(frame);
+        frames.push({ ...frame, doubtful: decide(scores).doubtful });
         for (const [k, s] of Object.entries(scores)) max[k] = Math.max(max[k] ?? 0, s);
       }
     }
     const { flags, doubtful } = decide(max);
     if (!doubtful) return flags;
     if (!this.claude) return ['IA_DUDOSO'];
-    const worst = [...frames].sort((a, b) => b.score - a.score).slice(0, 6);
-    const verdict = await this.askClaude(worst);
-    return verdict.publish ? [] : ['IA_DUDOSO', `IA: ${(verdict.reason ?? '').slice(0, 200)}`];
+    // Todas las fotos dudosas, de 6 en 6: mirar solo las 6 peores dejaba pasar las demás.
+    const rest = frames.filter((f) => f.doubtful).sort((a, b) => b.score - a.score);
+    for (let i = 0; i < rest.length; i += 6) {
+      const verdict = await this.askClaude(rest.slice(i, i + 6));
+      if (!verdict.publish) return ['IA_DUDOSO', `IA: ${(verdict.reason ?? '').slice(0, 200)}`];
+    }
+    return [];
   }
 
   /**

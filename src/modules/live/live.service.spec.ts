@@ -238,6 +238,7 @@ describe('empezar un LIVE responde rápido', () => {
   it('no espera los avisos a seguidores ni arma el detalle', async () => {
     const p = {
       liveSession: { findFirst: jest.fn().mockResolvedValue({ id: 'l1', status: 'CREATED', mode: 'SOCIAL', visibility: 'PUBLIC', title: 'x' }) },
+      moderationAction: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(),
       follow: { findMany: jest.fn(() => new Promise(() => {})) }, // avisos que tardan para siempre
     };

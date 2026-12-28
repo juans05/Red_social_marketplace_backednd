@@ -1,9 +1,15 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { Cap } from '../../common/cap';
+import { BadRequestException, HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'crypto';
 
 export type MediaPurpose = 'avatar' | 'cover' | 'video' | 'product' | 'receipt' | 'kyc';
 type ResourceType = 'image' | 'video';
+
+// Topes por cuenta: la cuota de Cloudinary (almacenamiento y Admin API, 500/h) es de todos.
+const signatures = new Cap(100, 86_400_000);
+const checks = new Cap(40, 3_600_000);
+const tooMany = () => new HttpException({ code: 'MEDIA_LIMIT', message: 'Subiste muchos archivos seguidos. Intenta más tarde' }, HttpStatus.TOO_MANY_REQUESTS);
 
 // Reglas por tipo de archivo (RF-004 y §12.1: formato, tamaño y duración validados en servidor).
 // Los topes de tamaño son los del plan Free de Cloudinary.
@@ -55,6 +61,7 @@ export class CloudinaryService {
   // el cliente no puede cambiar la carpeta, el public_id ni los formatos permitidos.
   signUpload(userId: string, purpose: MediaPurpose) {
     const { cloud, key } = this.creds;
+    if (!signatures.take(userId)) throw tooMany();
     const rule = MEDIA_RULES[purpose];
     const params = {
       allowed_formats: rule.formats.join(','),
@@ -80,6 +87,7 @@ export class CloudinaryService {
       throw new BadRequestException({ code: 'MEDIA_NOT_OWNED', message: 'El archivo no pertenece a esta cuenta' });
     }
     const { cloud, key, secret } = this.creds;
+    if (!checks.take(userId)) throw tooMany();
     // Sin media_metadata=true la Admin API no devuelve la duración de los videos.
     const meta = rule.maxSeconds ? '?media_metadata=true' : '';
     const res = await fetch(`https://api.cloudinary.com/v1_1/${cloud}/resources/${rule.type}/${rule.private ? 'authenticated' : 'upload'}/${publicId}${meta}`, {

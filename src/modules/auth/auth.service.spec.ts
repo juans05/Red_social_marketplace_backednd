@@ -44,6 +44,7 @@ function fakePrisma() {
   });
   const fake = {
     db,
+    pushToken: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     user: table(db.users),
     userSession: table(db.sessions, 'tokenHash'),
     verificationCode: table(db.codes),
@@ -118,8 +119,12 @@ describe('AuthService', () => {
     codes.consume.mockResolvedValueOnce(false);
     await expect(auth.resetPassword({ email: 'ana@test.pe', code: '111111', password: 'Nueva1234' })).rejects.toThrow(BadRequestException);
     codes.consume.mockResolvedValueOnce(true);
+    // Quien registró el correo ajeno pudo dejar su MFA puesto: la dueña, al recuperar la cuenta, lo quita.
+    Object.assign(prisma.db.users[0], { mfaSecret: 'x', mfaEnabledAt: new Date() });
     await auth.resetPassword({ email: 'ana@test.pe', code: '123456', password: 'Nueva1234' });
     expect(prisma.db.sessions.every((s) => s.revokedAt)).toBe(true);
+    expect(prisma.db.users[0].mfaEnabledAt).toBeNull();
+    expect(prisma.pushToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     await expect(login()).rejects.toThrow('Invalid credentials');
     await expect(login({ password: 'Nueva1234' })).resolves.toHaveProperty('accessToken');
   });
@@ -134,6 +139,8 @@ describe('AuthService', () => {
   });
 
   it('MFA setup asks for the current password', async () => {
+    await expect(auth.mfaSetup('u1', PASS)).rejects.toThrow('Verifica tu correo'); // sin correo confirmado no se ata MFA
+    prisma.db.users[0].emailVerifiedAt = new Date();
     await expect(auth.mfaSetup('u1', 'otra-clave')).rejects.toThrow(BadRequestException);
     expect((await auth.mfaSetup('u1', PASS)).secret).toBeTruthy();
   });

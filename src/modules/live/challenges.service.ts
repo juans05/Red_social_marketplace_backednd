@@ -10,6 +10,8 @@ import { WalletService } from './wallet.service';
 type Tx = Prisma.TransactionClient;
 type ChallengeView = Prisma.ChallengeGetPayload<{ select: typeof CHALLENGE_SELECT }>;
 const TICK_SECONDS = 15;
+const TAKEN_TTL_MS = 48 * 3_600_000; // un reto de Ventigo tomado y no empezado libera su cupo
+const MIN_VIEWER_AGE_DAYS = 3; // cuentas recién creadas no cuentan para los premios que paga Ventigo
 const HOLD_MS = 14 * 86_400_000; // los puntos esperan 14 días: hasta entonces un reto se puede anular
 const OPEN_REPORT = [ReportStatus.OPEN, ReportStatus.IN_REVIEW];
 const isDuplicate = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
@@ -186,6 +188,7 @@ export class ChallengeService implements OnModuleInit, OnModuleDestroy {
         OR: [
           { status: { in: OPEN }, OR: [{ expiresAt: { lt: now } }, { liveSession: { status: { not: LiveStatus.LIVE } } }] },
           { status: ChallengeStatus.TAKEN, platform: { OR: [{ endsAt: { lt: now } }, { closedAt: { not: null } }] } },
+          { status: ChallengeStatus.TAKEN, platformId: { not: null }, liveSessionId: null, createdAt: { lt: new Date(now.getTime() - TAKEN_TTL_MS) } },
         ],
       },
       select: { id: true, status: true }, take: 200,
@@ -243,6 +246,7 @@ export class ChallengeService implements OnModuleInit, OnModuleDestroy {
   async take(userId: string, platformId: string) {
     const p = await this.prisma.platformChallenge.findUnique({ where: { id: platformId }, select: { title: true, level: true, slots: true, endsAt: true, closedAt: true } });
     if (!p || p.closedAt || p.endsAt <= new Date()) throw new NotFoundException('Ese reto ya cerró');
+    if (!(await this.prisma.user.count({ where: { id: userId, emailVerifiedAt: { not: null } } }))) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para tomar retos' });
     this.assertLevel(p.level, await this.creator(userId));
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -286,7 +290,8 @@ export class ChallengeService implements OnModuleInit, OnModuleDestroy {
       if (!ids.length) continue;
       await this.prisma.$executeRaw`
         INSERT INTO challenge_views ("challengeId", "userId", seconds)
-        SELECT ${c.id}, u.id, ${seconds}::int FROM users u WHERE u.id = ANY(${ids}) AND u."emailVerifiedAt" IS NOT NULL
+        SELECT ${c.id}, u.id, ${seconds}::int FROM users u WHERE u.id = ANY(${ids}) AND u."emailVerifiedAt" IS NOT NULL AND u.status::text NOT IN ('BANNED', 'SUSPENDED', 'DELETED')
+          AND u."createdAt" < (now() AT TIME ZONE 'UTC') - make_interval(days => ${MIN_VIEWER_AGE_DAYS}::int)
         ON CONFLICT ("challengeId", "userId") DO UPDATE SET seconds = challenge_views.seconds + EXCLUDED.seconds`;
       const viewers = await this.prisma.challengeView.count({ where: { challengeId: c.id, seconds: { gte: VIEW_SECONDS } } });
       if (viewers === c.viewers) continue;

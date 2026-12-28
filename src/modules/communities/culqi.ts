@@ -23,11 +23,11 @@ export function unseal(secret: string, sealed: string) {
 }
 
 // Sesión de pago: va en la URL de la página que abre la app. Firmada, dice quién paga qué comunidad y vence en 30 min.
-type Session = { u: string; c: string; e: number };
+type Session = { u: string; c: string; a: number; e: number };
 const sign = (secret: string, body: string) => createHmac('sha256', key(secret)).update(`pay:${body}`).digest('base64url');
 
-export function paySession(secret: string, userId: string, communityId: string, now = Date.now()) {
-  const body = Buffer.from(JSON.stringify({ u: userId, c: communityId, e: now + 30 * 60_000 } satisfies Session)).toString('base64url');
+export function paySession(secret: string, userId: string, communityId: string, cents: number, now = Date.now()) {
+  const body = Buffer.from(JSON.stringify({ u: userId, c: communityId, a: cents, e: now + 30 * 60_000 } satisfies Session)).toString('base64url');
   return `${body}.${sign(secret, body)}`;
 }
 

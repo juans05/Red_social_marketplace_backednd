@@ -45,6 +45,8 @@ describe('CommerceService.hold', () => {
         updateMany: async ({ where }: any) => ((variants[where.label] ?? 0) > 0 ? (variants[where.label]--, { count: 1 }) : { count: 0 }),
       },
       hold: { count: async () => 0, create: async ({ data }: any) => (created.push(data), data) },
+      orderItem: { count: async () => 0 },
+      order: { count: async () => 0 },
       liveSession: { findFirst: async (a: any) => (a.where.status === LiveStatus.LIVE ? { id: 'l1', storeId: 's1' } : null) },
       liveOffer: {
         findFirst: async () => offer,

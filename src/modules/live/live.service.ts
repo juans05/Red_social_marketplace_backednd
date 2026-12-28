@@ -1,3 +1,4 @@
+import { holdLimitReached } from '../commerce/hold-limit';
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleDestroy, OnModuleInit, ServiceUnavailableException,
 } from '@nestjs/common';
@@ -13,7 +14,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { BRANCH_SELECT, OPEN_BRANCHES, PAY_SELECT, payMethods, payTo, salePercent } from '../commerce/branches';
 import { CommerceService, liveSpot } from '../commerce/commerce.service';
-import { HOLD_CHOICES, MAX_ACTIVE_HOLDS, discounted, holdMinutesOf } from '../commerce/pricing';
+import { HOLD_CHOICES, discounted, holdMinutesOf } from '../commerce/pricing';
 import { Perm, StoreAccessService, can, inScope } from '../commerce/store-access';
 import { CreateLiveDto, GameDto, LiveSettingsDto, OfferDto, ProductRefDto, SellerDto } from './dto';
 import { CHALLENGE_SELECT, OPEN } from './challenges';
@@ -158,6 +159,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     await this.enforceAudience();
     await this.endAbandoned(now.getTime());
     await this.endRevokedTeamLives();
+    await this.endSanctionedLives();
     await this.scheduleTick(now);
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
@@ -206,6 +208,18 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
       const left = l.sellers.filter((s) => !out.includes(s.storeId));
       if (left.length) await this.applySellers(l.id, left);
       else await this.end(l.hostId, l.id, 'Ya no tienes permiso para vender en vivo con esta tienda');
+    }
+  }
+
+  // La sanción puede llegar con el LIVE abierto: cuenta suspendida (cualquier modo) o falta en un LIVE social.
+  // Los de venta con tienda los cubre endRevokedTeamLives.
+  private async endSanctionedLives() {
+    const lives = await this.prisma.liveSession.findMany({
+      where: { status: { in: ACTIVE }, OR: [{ host: { status: { in: HIDDEN_OWNER } } }, { storeId: null }] },
+      select: { id: true, hostId: true, host: { select: { status: true } } },
+    });
+    for (const l of lives) {
+      if (HIDDEN_OWNER.includes(l.host.status as never) || (await this.liveBanUntil(l.hostId))) await this.end(l.hostId, l.id, 'Tu cuenta recibió una sanción');
     }
   }
 
@@ -426,7 +440,10 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const l = await this.hostLive(hostId, id);
     if (l.status !== LiveStatus.CREATED) throw new ConflictException('Este LIVE ya empezó o terminó');
     // Entre crear y empezar le pudieron quitar el permiso o suspender la tienda: se revisa otra vez antes de gastar minutos.
-    if (l.mode === LiveMode.COMMERCE && l.storeId) {
+    if (!(l.mode === LiveMode.COMMERCE && l.storeId)) {
+      const ban = await this.liveBanUntil(hostId);
+      if (ban) throw new ForbiddenException({ code: 'LIVE_STRIKE', message: `Tienes una sanción. Podrás hacer LIVE desde el ${dateEs(ban)}` });
+    } else {
       const a = await this.access.require(hostId, l.storeId, 'LIVE');
       const ban = await this.liveBanUntil(a.ownerId); // la falta pudo llegar después de crear el LIVE
       if (ban) throw new ForbiddenException({ code: 'STORE_LIVE_STRIKE', message: `Esta tienda tiene una sanción. Podrá hacer LIVE desde el ${dateEs(ban)}` });
@@ -487,6 +504,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     });
     this.emit(id, 'ended', { reason: reason ?? null });
     void this.removeIngress(id).catch((e) => this.log.warn(e));
+    void this.livekit('DeleteRoom', { room: id }); // saca a quienes sigan conectados a la transmisión
     return { id, status: LiveStatus.ENDED };
   }
 
@@ -498,16 +516,16 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (!url || !key || !secret) throw new ServiceUnavailableException({ code: 'LIVE_NOT_CONFIGURED', message: 'La transmisión en vivo aún no está activada' });
     const [, l] = await Promise.all([
       this.assertWatch(viewer?.id ?? null, id),
-      this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true, visibility: true } }),
+      this.prisma.liveSession.findUnique({ where: { id }, select: { hostId: true, status: true, visibility: true, host: { select: { status: true } } } }),
     ]);
     const isHost = !!viewer && l?.hostId === viewer.id;
-    if (!l || !(l.status === LiveStatus.LIVE || (isHost && l.status === LiveStatus.CREATED))) throw new NotFoundException('Este LIVE no está al aire');
+    if (!l || HIDDEN_OWNER.includes(l.host?.status as never) || !(l.status === LiveStatus.LIVE || (isHost && l.status === LiveStatus.CREATED))) throw new NotFoundException('Este LIVE no está al aire');
     const identity = viewer?.id ?? `anon-${randomBytes(6).toString('hex')}`;
     const token = new JwtService().sign(
       { name: viewer?.username ?? 'invitado', video: { room: id, roomJoin: true, canPublish: isHost, canSubscribe: true, canPublishData: false } },
-      // En LIVE de mejores amigos el token de quien mira dura 5 min (LiveKit lo renueva mientras siga conectado):
-      // a quien sacan de la lista no le sirve para volver a entrar.
-      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: !isHost && PRIVATE_LIVE.includes(l.visibility) ? '5m' : '6h', algorithm: 'HS256' },
+      // El token solo sirve para entrar (LiveKit lo renueva mientras siga conectado), así que dura poco: a quien sacan de
+      // la lista, o tras terminar el LIVE, no le sirve para volver. Sin sesión y en mejores amigos, 5 min.
+      { secret, issuer: key, subject: identity, jwtid: identity, expiresIn: !viewer || (!isHost && PRIVATE_LIVE.includes(l.visibility)) ? '5m' : '10m', algorithm: 'HS256' },
     );
     return { url, token, canPublish: isHost };
   }
@@ -716,7 +734,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async quickHoldOnce(userId: string, id: string, productId: string, written?: string): Promise<HoldReply> {
-    const [l, p, active, mine, offer] = await Promise.all([
+    const [l, p, full, mine, offer] = await Promise.all([
       this.prisma.liveSession.findFirst({ where: { id, status: LiveStatus.LIVE, mode: LiveMode.COMMERCE }, select: { storeId: true, settings: true, sellers: { where: { removedAt: null }, select: { storeId: true, branchId: true } } } }),
       this.prisma.product.findFirst({
         where: { id: productId, status: ProductStatus.ACTIVE, store: { status: StoreStatus.ACTIVE } },
@@ -724,7 +742,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
           store: { select: { ownerId: true, members: { where: { userId, acceptedAt: { not: null } }, select: { id: true } }, branchPayments: true, ...PAY_SELECT, branches: { ...OPEN_BRANCHES, select: BRANCH_SELECT } } },
         },
       }),
-      this.prisma.hold.count({ where: { userId, status: HoldStatus.ACTIVE } }),
+      holdLimitReached(this.prisma, userId),
       this.prisma.hold.count({ where: { userId, productId, liveSessionId: id, status: HoldStatus.ACTIVE } }),
       this.prisma.liveOffer.findFirst({ where: { liveSessionId: id, productId, endsAt: { gt: new Date() }, unitsLeft: { gt: 0 } }, select: { id: true, percent: true } }),
     ]);
@@ -733,7 +751,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const product = { id: p.id, title: p.title };
     if (p.store.ownerId === userId || p.store.members.length) return { status: 'OWN', product }; // la dueña y su equipo
     if (mine) return { status: 'ALREADY', product }; // 1 unidad del mismo producto por persona al comentar
-    if (active >= MAX_ACTIVE_HOLDS) return { status: 'LIMIT', product };
+    if (full) return { status: 'LIMIT', product };
     // Con sucursales, solo cuenta el stock de las que venden aquí (y que ya pueden cobrar).
     const branches = spot.branches.filter((b) => payMethods(payTo(p.store, b)).length);
     const at = (b: { id: string }, label: string) => p.branchStock.find((s) => s.branchId === b.id && s.label === (p.variants.length ? label : ''))?.stock ?? 0;
@@ -1053,7 +1071,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     const key = this.config.get<string>('LIVEKIT_API_KEY');
     const secret = this.config.get<string>('LIVEKIT_API_SECRET');
     if (!url || !key || !secret) return null;
-    const video = service === 'Ingress' ? { ingressAdmin: true } : { room: body.room, roomAdmin: true, roomList: true };
+    const video = service === 'Ingress' ? { ingressAdmin: true } : { room: body.room, roomAdmin: true, roomList: true, ...(method === 'DeleteRoom' && { roomCreate: true }) };
     const token = new JwtService().sign({ video }, { secret, issuer: key, expiresIn: '1m', algorithm: 'HS256' });
     try {
       const res = await fetch(`${url.replace(/^ws/, 'http')}/twirp/livekit.${service}/${method}`, {

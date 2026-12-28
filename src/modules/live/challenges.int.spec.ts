@@ -120,7 +120,9 @@ run('Retos en LIVE', () => {
   });
 
   it('reto de Ventigo: cupos, solo cuentan cuentas verificadas que miran 60 s y paga el escalón', async () => {
-    const [admin, host, other, fan1, fan2, quick] = await Promise.all([user(), user(), user(), user(), user(), user()]);
+    const [admin, host, other, fan1, fan2, quick, fresh] = await Promise.all([user(), user(), user(), user(), user(), user(), user()]);
+    // Solo cuentan cuentas con algunos días: `fresh` está verificada pero recién creada.
+    await prisma.user.updateMany({ where: { id: { in: [fan1.id, fan2.id, quick.id] } }, data: { createdAt: new Date(Date.now() - 4 * 86_400_000) } });
     const fake = await prisma.user.create({ data: { email: `${tag}-nov@t.invalid`, passwordHash: 'x', username: `${tag}_nov`, displayName: 'No' } });
     const p = await ch.createPlatform(admin.id, { title: 'Baila con tu look', description: 'Un minuto bailando con una prenda', level: 1, tiers: [{ viewers: 4, soles: 20 }, { viewers: 2, soles: 5 }], slots: 1, endsAt: new Date(Date.now() + 86_400_000).toISOString() }, '127.0.0.1');
     const took = await Promise.allSettled([ch.take(host.id, p.id), ch.take(other.id, p.id)]);
@@ -131,9 +133,9 @@ run('Retos en LIVE', () => {
     const l = await liveOf(winner.id, false);
     await ch.startPlatform(winner.id, mine.mine!.id, l.id);
     const at = (...ids: string[]) => room.splice(0, room.length, ...ids.map((id) => ({ data: { user: { id } } })), { data: { user: null } });
-    at(fan1.id, fan1.id, fan2.id, quick.id, winner.id, fake.id); // fan1 con dos pantallas cuenta una vez
+    at(fan1.id, fan1.id, fan2.id, quick.id, winner.id, fake.id, fresh.id); // fan1 con dos pantallas cuenta una vez
     for (let i = 0; i < 3; i++) await ch.countViewers(15);
-    at(fan1.id, fan2.id, fake.id);
+    at(fan1.id, fan2.id, fake.id, fresh.id);
     await ch.countViewers(15);
     room.length = 0;
     const r = await ch.finish(winner.id, mine.mine!.id, true);

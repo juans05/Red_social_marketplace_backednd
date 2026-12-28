@@ -220,6 +220,8 @@ export class PayoutsService {
         data: { status: paid ? WithdrawalStatus.PAID : WithdrawalStatus.REJECTED, reviewedById: actorId, reviewedAt: now, ...(paid ? { operationNumber: detail } : { note: detail }) },
       });
       if (!count) throw new ConflictException('Este retiro ya fue resuelto');
+      // Se anuló un premio o regalo que ya estaba dentro de este retiro: rechazarlo devuelve los puntos.
+      if (paid && (await this.points(w.userId, tx, now)).total < 0) throw new ConflictException('El saldo quedó en negativo porque se anuló un premio de este retiro. Recházalo para que pueda pedirlo de nuevo');
       if (!paid) {
         await tx.walletEntry.create({
           data: { userId: w.userId, type: WalletEntryType.WITHDRAWAL_REFUND, points: w.points, referenceType: 'withdrawal', referenceId: id, idempotencyKey: `withdrawal:${id}:refund`, createdById: actorId },

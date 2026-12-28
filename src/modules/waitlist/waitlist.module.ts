@@ -6,7 +6,7 @@ import { Throttle } from '@nestjs/throttler';
 import { UserRole, WaitlistRole } from '@prisma/client';
 import { Equals, IsEmail, IsIn, IsOptional, IsUrl, MaxLength } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
-import { MailService } from '../mail/mail.service';
+import { anonymousMail, MailService } from '../mail/mail.service';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { esc, shell } from '../legal/legal.texts';
 
@@ -66,6 +66,7 @@ export class WaitlistService {
     if (e?.confirmedAt && !e.unsubscribedAt) return { ok: true };
     // Un correo de confirmación por hora: el formulario no sirve para llenar el buzón de otra persona.
     if (e && Date.now() - e.confirmMailAt.getTime() < HOUR) return { ok: true };
+    if (!anonymousMail.take('all')) throw new ServiceUnavailableException('No pudimos enviarte el correo. Intenta mañana.');
     const token = randomBytes(24).toString('hex'); // enlace nuevo: los de correos anteriores dejan de servir
     const row = e
       ? await this.prisma.waitlistEntry.update({ where: { id: e.id }, data: { role: dto.role, token, confirmMailAt: new Date() } })
