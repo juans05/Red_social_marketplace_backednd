@@ -173,7 +173,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async scheduleTick(now = new Date()) {
     const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
     await this.prisma.liveSession.updateMany({ where: { status: LiveStatus.DRAFT, scheduledAt: { lt: at(-120) } }, data: { status: LiveStatus.CANCELLED } });
-    const due = { status: LiveStatus.DRAFT, remindedAt: null, scheduledAt: { gt: now, lte: at(10) } };
+    const due = { status: LiveStatus.DRAFT, remindedAt: null, scheduledAt: { gt: now, lte: at(10) }, host: { status: { notIn: HIDDEN_OWNER } } };
     for (const l of await this.prisma.liveSession.findMany({ where: due, select: { id: true, hostId: true, title: true, visibility: true, scheduledAt: true }, take: 50 })) {
       // Se marca antes de avisar: con varias réplicas sale una sola vez.
       const { count } = await this.prisma.liveSession.updateMany({ where: { ...due, id: l.id }, data: { remindedAt: now } });
@@ -249,7 +249,11 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (at) {
       const wait = at.getTime() - Date.now();
       if (!(wait >= 15 * 60_000 && wait <= 30 * 86_400_000)) throw new BadRequestException('Prográmalo entre 15 minutos y 30 días desde ahora');
-      if ((await this.prisma.liveSession.count({ where: { hostId: user.id, status: LiveStatus.DRAFT } })) >= 3) throw new ConflictException('Ya tienes 3 LIVE programados. Cancela uno para agregar otro');
+      // Cada programado avisa a los seguidores: los de las últimas 24 h cuentan aunque se hayan cancelado.
+      const recent = { scheduledAt: { not: null }, createdAt: { gte: new Date(Date.now() - 86_400_000) } };
+      if ((await this.prisma.liveSession.count({ where: { hostId: user.id, OR: [{ status: LiveStatus.DRAFT }, recent] } })) >= 3) {
+        throw new ConflictException('Puedes tener hasta 3 LIVE programados, y programar 3 por día');
+      }
     } else await this.assertNoneOpen(user.id);
     let storeId: string | undefined;
     let sellers: { storeId: string; branchId: string | null }[] = [];

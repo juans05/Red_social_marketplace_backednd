@@ -8,7 +8,7 @@ describe('recordatorio de LIVE programado', () => {
     const live = { id: 'l1', hostId: 'h', title: 'Remate', visibility: 'PUBLIC', scheduledAt: new Date(Date.now() + 5 * 60_000) };
     const prisma = {
       liveSession: {
-        findMany: async () => [live],
+        findMany: async ({ where }: any) => (where.host.status.notIn.includes('BANNED') ? [live] : []), // sin ese filtro no hay aviso
         updateMany: async ({ data }: any) => (data.status === LiveStatus.CANCELLED ? { count: 0 } : { count: claimed ? 0 : 1 }),
       },
       follow: { findMany: async () => [{ followerId: 'ana' }] },
