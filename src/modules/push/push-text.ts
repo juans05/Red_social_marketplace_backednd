@@ -35,6 +35,12 @@ export function pushText(type: string, p: P): { title: string; body: string } {
       return { title: 'Tu video fue retirado', body: `${p.note ?? ''}${p.suspended ? '. Tu cuenta fue suspendida.' : ''}` };
     case 'SYSTEM':
       switch (p.kind) {
+        case 'LIVE_SCHEDULED':
+          return { title: `@${p.host} programó un LIVE`, body: String(p.title) };
+        case 'LIVE_REMINDER':
+          return p.mine
+            ? { title: 'Tu LIVE empieza en 10 minutos', body: String(p.title) }
+            : { title: `@${p.host} empieza pronto`, body: String(p.title) };
         case 'HOLD_EXPIRING':
           return { title: 'Tu bolsa está por vencer', body: 'Te quedan menos de 5 minutos para pagar lo que separaste' };
         case 'PAY_EXPIRING':

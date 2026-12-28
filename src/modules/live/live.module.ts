@@ -48,6 +48,23 @@ class LiveController {
     return this.live.mine(userId);
   }
 
+  @Get('lives/scheduled') @OptionalAuth()
+  @ApiOperation({ summary: 'LIVEs programados' })
+  scheduled(@CurrentUser('id') viewerId: string | undefined) {
+    return this.live.scheduled(viewerId ?? null);
+  }
+
+  @Post('lives/:id/open') @Auth() @HttpCode(200)
+  @ApiOperation({ summary: 'Abrir un LIVE programado para transmitirlo' })
+  open(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.live.open(user, id);
+  }
+
+  @Delete('lives/:id/schedule') @Auth()
+  cancelScheduled(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.live.cancelScheduled(userId, id);
+  }
+
   @Get('lives/:id') @OptionalAuth()
   detail(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string) {
     return this.live.detail(viewerId ?? null, id);

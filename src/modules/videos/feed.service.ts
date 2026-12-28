@@ -3,6 +3,8 @@ import { BlockKind, NotificationType, Prisma, ProductStatus, StoreStatus, UserSt
 import { PrismaService } from '../../prisma/prisma.service';
 import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
 import { countPromoView } from '../ads/promo';
+import { cache } from '../../common/cache';
+import { Taste, noTaste, rank } from './ranking';
 
 export const PAGE_SIZE = 12;
 export const HIDDEN_OWNER = [UserStatus.SUSPENDED, UserStatus.BANNED, UserStatus.DELETED];
@@ -98,14 +100,82 @@ export class FeedService {
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
       select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
     });
-    const items = rows.slice(0, PAGE_SIZE).map((row) => {
-      const { likes, ...v } = row as Omit<typeof row, 'likes'> & { likes?: unknown[] };
-      return { ...presentVideo(v, viewerId), likedByMe: !!likes?.length };
-    });
+    const items = rows.slice(0, PAGE_SIZE).map((row) => this.present(row, viewerId));
     return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
   }
 
-  // RF-003 "Para ti" con reglas simples: lo más reciente recomendable. Siguiendo: todo lo visible de quienes sigo.
+  private present<T extends Parameters<typeof presentVideo>[0]>(row: T, viewerId?: string | null) {
+    const { likes, ...v } = row as T & { likes?: unknown[] };
+    return { ...presentVideo(v as unknown as T, viewerId), likedByMe: !!likes?.length };
+  }
+
+  /** Lo que le gusta (y lo que no) a esta persona: a quién sigue, qué miró y qué marcó en videos, productos y LIVE. */
+  private async taste(userId: string): Promise<Taste> {
+    const about = { select: { id: true, categoryId: true, tags: true, ownerId: true } };
+    const [follows, likes, marks, views] = await Promise.all([
+      this.prisma.follow.findMany({ where: { followerId: userId }, select: { followedId: true }, take: 2000 }),
+      this.prisma.videoLike.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 200, select: { video: about } }),
+      this.prisma.mark.findMany({ where: { userId }, orderBy: { createdAt: 'desc' }, take: 300, select: { targetId: true, kind: true } }),
+      this.prisma.videoView.findMany({ where: { viewerId: userId }, orderBy: { day: 'desc' }, take: 300, select: { video: about } }),
+    ]);
+    // La marca no dice de qué es: se busca el id en las tres tablas.
+    const where = { id: { in: marks.map((m) => m.targetId) } };
+    const [videos, products, lives] = await Promise.all([
+      this.prisma.video.findMany({ where, ...about }),
+      this.prisma.product.findMany({ where, select: { id: true, categoryId: true, store: { select: { ownerId: true } } } }),
+      this.prisma.liveSession.findMany({ where, select: { id: true, categoryId: true, hostId: true } }),
+    ]);
+    type Liked = { categoryId: string | null; tags: string[]; ownerId: string };
+    const marked = new Map<string, Liked>([
+      ...videos.map((v) => [v.id, v] as const),
+      ...products.map((p) => [p.id, { categoryId: p.categoryId, tags: [] as string[], ownerId: p.store.ownerId }] as const),
+      ...lives.map((l) => [l.id, { categoryId: l.categoryId, tags: [] as string[], ownerId: l.hostId }] as const),
+    ]);
+    const t: Taste = {
+      ...noTaste(), me: userId, follows: new Set(follows.map((f) => f.followedId)), seen: new Set(views.map((x) => x.video.id)),
+      disliked: new Set(marks.filter((m) => m.kind === 'DISLIKE').map((m) => m.targetId)),
+    };
+    const add = (map: Map<string, number>, key: string | null, weight: number) => key && map.set(key, (map.get(key) ?? 0) + weight);
+    // Haberlo visto pasar dice poco: solo suma a la categoría.
+    for (const x of views) add(t.categories, x.video.categoryId, 1);
+    const chosen = [
+      ...likes.map((x) => [x.video as Liked, 3] as const),
+      ...marks.flatMap((m) => (marked.has(m.targetId) ? [[marked.get(m.targetId)!, m.kind === 'DISLIKE' ? -3 : 3] as const] : [])),
+    ];
+    for (const [v, weight] of chosen) {
+      add(t.categories, v.categoryId, weight);
+      add(t.owners, v.ownerId, weight);
+      v.tags.forEach((x) => add(t.tags, x, weight));
+    }
+    return t;
+  }
+
+  // El cursor es «desde.momento»: el orden se calcula una vez y las páginas siguientes lo recorren (Redis, 10 min).
+  private async forYou(viewerId: string | null, cursor?: string) {
+    const [, at, stamp] = cursor?.match(/^(\d{1,4})\.(\d{13})$/) ?? [];
+    const offset = Number(at ?? 0);
+    // Sin sesión el orden es igual para todos y se reutiliza un minuto; con sesión se recalcula al entrar, así una marca se nota ya.
+    const now = Number(stamp ?? (viewerId ? Date.now() : Math.floor(Date.now() / 60_000) * 60_000));
+    const where = { AND: [visibleTo(viewerId), recommendable(viewerId)] };
+    const order = await cache().get(`foryou:${viewerId ?? 'anon'}:${now}`, 600, async () => {
+      const videos = await this.prisma.video.findMany({
+        where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 300,
+        select: { id: true, ownerId: true, categoryId: true, tags: true, createdAt: true, likeCount: true, commentCount: true, shareCount: true, viewCount: true },
+      });
+      return rank(videos, viewerId ? await this.taste(viewerId) : noTaste(), now);
+    });
+    const ids = order.slice(offset, offset + PAGE_SIZE);
+    // Se vuelve a filtrar: entre página y página pudieron borrarlo o bloquear.
+    const rows = await this.prisma.video.findMany({
+      where: { AND: [...where.AND, { id: { in: ids } }] },
+      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
+    });
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const items = ids.flatMap((id) => (byId.has(id) ? [this.present(byId.get(id)!, viewerId)] : []));
+    return { items, nextCursor: offset + PAGE_SIZE < order.length ? `${offset + PAGE_SIZE}.${now}` : null };
+  }
+
+  // RF-003 "Para ti": ver ranking.ts. Siguiendo: todo lo visible de quienes sigo, por fecha.
   feed(viewerId: string | null, tab: FeedTab, cursor?: string) {
     if (tab === 'following') {
       if (!viewerId) return { items: [], nextCursor: null };
@@ -113,7 +183,7 @@ export class FeedService {
         AND: [visibleTo(viewerId), { owner: { followers: { some: { followerId: viewerId } }, blockedBy: { none: { blockerId: viewerId } } } }],
       }, [{ createdAt: 'desc' }], cursor);
     }
-    const forYou = this.page(viewerId, { AND: [visibleTo(viewerId), recommendable(viewerId)] }, [{ createdAt: 'desc' }], cursor);
+    const forYou = this.forYou(viewerId, cursor);
     return viewerId && !cursor ? forYou.then((r) => this.promoted(viewerId, r)) : forYou;
   }
 

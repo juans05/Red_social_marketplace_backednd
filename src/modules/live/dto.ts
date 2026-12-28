@@ -16,6 +16,8 @@ export class SellersDto {
 }
 
 export class CreateLiveDto {
+  @ApiProperty({ required: false, description: 'Programarlo en vez de abrirlo ya: entre 15 minutos y 30 días desde ahora' })
+  @IsOptional() @IsISO8601({}, { message: 'Fecha inválida' }) scheduledAt?: string;
   @IsString() @Length(3, 80) title: string;
   @ApiProperty({ enum: LiveMode, description: 'SOCIAL: gratis, sin venta. COMMERCE: tienda aprobada y minutos' })
   @IsIn(Object.values(LiveMode)) mode: LiveMode;

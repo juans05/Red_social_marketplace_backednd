@@ -57,3 +57,32 @@ run('marcas', () => {
     expect((await prisma.video.findUniqueOrThrow({ where: { id: v.id } })).commentCount).toBe(1); // queda el otro
   });
 });
+
+(process.env.TEST_DATABASE_URL ? describe : describe.skip)('Guardados y Para ti', () => {
+  const prisma = new PrismaClient({ datasources: { db: { url: process.env.TEST_DATABASE_URL ?? 'postgresql://x@localhost/x' } } });
+  afterAll(() => prisma.$disconnect());
+
+  it('lista lo guardado y pagina Para ti sin repetir', async () => {
+    const tag = 'g' + Date.now().toString(36);
+    const mk = (n: string) => prisma.user.create({ data: { email: `${n}${tag}@t.invalid`, passwordHash: 'x', username: `${n}_${tag}`, displayName: n } });
+    const [author, me] = [await mk('autor'), await mk('yo')];
+    for (let i = 0; i < 15; i++) await prisma.video.create({ data: { ownerId: author.id, status: VideoStatus.READY, reviewedAt: new Date(), createdAt: new Date(Date.now() - (i + 1) * 3_600_000) } });
+    const feed = new FeedService(prisma as never);
+    const marks = new MarksService(prisma as never, feed);
+
+    const one = await feed.feed(me.id, 'for_you');
+    const two = await feed.feed(me.id, 'for_you', one.nextCursor!);
+    const ids = [...one.items, ...two.items].map((v) => v.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(one.items).toHaveLength(12);
+
+    await marks.set(me.id, MarkTarget.video, ids[3], MarkKind.save, true);
+    await marks.set(me.id, MarkTarget.video, ids[1], MarkKind.dislike, true);
+    expect((await marks.saved(me.id)).videos.map((v) => v.id)).toEqual([ids[3]]);
+    // Lo marcado «No me gusta» deja de salir al volver a entrar; con un me gusta, se quita la marca.
+    const after = await feed.feed(me.id, 'for_you');
+    expect(after.items.map((v) => v.id)).not.toContain(ids[1]);
+    await feed.like(me.id, ids[1], true);
+    expect((await marks.get(me.id, MarkTarget.video, ids[1])).disliked).toBe(false);
+  });
+});

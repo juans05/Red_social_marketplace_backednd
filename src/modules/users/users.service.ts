@@ -66,7 +66,7 @@ export class UsersService {
       this.prisma.order.count({
         where: { store: { ownerId: id }, status: { in: [OrderStatus.PAYMENT_UNDER_REVIEW, OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED] } },
       }),
-      this.prisma.liveSession.count({ where: { hostId: id, status: { notIn: [LiveStatus.DRAFT, LiveStatus.ENDED, LiveStatus.FAILED] } } }),
+      this.prisma.liveSession.count({ where: { hostId: id, status: { notIn: [LiveStatus.DRAFT, LiveStatus.ENDED, LiveStatus.FAILED, LiveStatus.CANCELLED] } } }),
     ]);
     if (openOrders) throw new ConflictException(`Tu tienda tiene ${openOrders} pedido(s) por completar. Entrégalos o cancélalos antes de eliminar la cuenta.`);
     if (live) throw new ConflictException('Termina tu LIVE antes de eliminar la cuenta.');

@@ -158,6 +158,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     await this.enforceAudience();
     await this.endAbandoned(now.getTime());
     await this.endRevokedTeamLives();
+    await this.scheduleTick(now);
     const reservations = await this.prisma.creditReservation.findMany({
       where: { status: CreditReservationStatus.ACTIVE, liveSession: { status: LiveStatus.LIVE } },
       select: { reservedSeconds: true, liveSession: { select: { id: true, hostId: true, startedAt: true } } },
@@ -165,6 +166,18 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     for (const r of reservations) {
       const elapsed = (now.getTime() - (r.liveSession.startedAt?.getTime() ?? now.getTime())) / 1000;
       if (elapsed >= r.reservedSeconds) await this.end(r.liveSession.hostId, r.liveSession.id, 'Se acabó el saldo de minutos');
+    }
+  }
+
+  // Recordatorio 10 minutos antes; el que nadie abrió en 2 horas se cancela.
+  async scheduleTick(now = new Date()) {
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    await this.prisma.liveSession.updateMany({ where: { status: LiveStatus.DRAFT, scheduledAt: { lt: at(-120) } }, data: { status: LiveStatus.CANCELLED } });
+    const due = { status: LiveStatus.DRAFT, remindedAt: null, scheduledAt: { gt: now, lte: at(10) } };
+    for (const l of await this.prisma.liveSession.findMany({ where: due, select: { id: true, hostId: true, title: true, visibility: true, scheduledAt: true }, take: 50 })) {
+      // Se marca antes de avisar: con varias réplicas sale una sola vez.
+      const { count } = await this.prisma.liveSession.updateMany({ where: { ...due, id: l.id }, data: { remindedAt: now } });
+      if (count) await this.notifySchedule('LIVE_REMINDER', l);
     }
   }
 
@@ -232,9 +245,12 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
   async create(user: AuthUser, dto: CreateLiveDto, thumbnailUrl?: string) {
     if (!user.emailVerifiedAt) throw new ForbiddenException({ code: 'EMAIL_NOT_VERIFIED', message: 'Verifica tu correo para transmitir' });
     await this.assertCanBroadcast(user);
-    if (await this.prisma.liveSession.findFirst({ where: { hostId: user.id, status: { in: ACTIVE } }, select: { id: true } })) {
-      throw new ConflictException({ code: 'LIVE_ALREADY_ACTIVE', message: 'Ya tienes un LIVE abierto. Termínalo antes de crear otro' });
-    }
+    const at = dto.scheduledAt ? new Date(dto.scheduledAt) : undefined;
+    if (at) {
+      const wait = at.getTime() - Date.now();
+      if (!(wait >= 15 * 60_000 && wait <= 30 * 86_400_000)) throw new BadRequestException('Prográmalo entre 15 minutos y 30 días desde ahora');
+      if ((await this.prisma.liveSession.count({ where: { hostId: user.id, status: LiveStatus.DRAFT } })) >= 3) throw new ConflictException('Ya tienes 3 LIVE programados. Cancela uno para agregar otro');
+    } else await this.assertNoneOpen(user.id);
     let storeId: string | undefined;
     let sellers: { storeId: string; branchId: string | null }[] = [];
     if (dto.mode === LiveMode.COMMERCE) {
@@ -250,14 +266,62 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     if (visibility !== Visibility.PUBLIC && dto.mode === LiveMode.COMMERCE) {
       throw new BadRequestException({ code: 'COMMERCE_IS_PUBLIC', message: 'Los LIVE de venta son para toda la comunidad. Para amigos usa un LIVE social' });
     }
-    return this.prisma.liveSession.create({
+    const created = await this.prisma.liveSession.create({
       data: {
-        hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, thumbnailUrl, storeId, visibility, status: LiveStatus.CREATED, provider: 'livekit',
+        ...(at && { scheduledAt: at }),
+        hostId: user.id, mode: dto.mode, title: dto.title, description: dto.description, thumbnailUrl, storeId, visibility, status: at ? LiveStatus.DRAFT : LiveStatus.CREATED, provider: 'livekit',
         ...(dto.rulesAccepted && { rulesAcceptedAt: new Date() }),
         ...(sellers.length && { sellers: { create: sellers.map((s, i) => ({ ...s, key: s.branchId ?? s.storeId, joinedAt: new Date(Date.now() + i) })) } }),
       },
       select: { id: true, mode: true, status: true, title: true, visibility: true },
     });
+    if (at) void this.notifySchedule('LIVE_SCHEDULED', { ...created, hostId: user.id, scheduledAt: at }).catch((e) => console.error('No se avisó del LIVE programado', created.id, e));
+    return created;
+  }
+
+  private async assertNoneOpen(hostId: string) {
+    if (await this.prisma.liveSession.findFirst({ where: { hostId, status: { in: ACTIVE } }, select: { id: true } })) {
+      throw new ConflictException({ code: 'LIVE_ALREADY_ACTIVE', message: 'Ya tienes un LIVE abierto. Termínalo antes de crear otro' });
+    }
+  }
+
+  // ---------- Programados ----------
+
+  /** Llegó la hora (o antes): el programado queda listo para transmitir, igual que uno recién creado. */
+  async open(user: AuthUser, id: string) {
+    const l = await this.prisma.liveSession.findFirst({ where: { id, hostId: user.id, status: LiveStatus.DRAFT }, select: { id: true, mode: true, storeId: true } });
+    if (!l) throw new NotFoundException('Ese LIVE programado ya no está');
+    await this.assertCanBroadcast(user);
+    await this.assertNoneOpen(user.id);
+    if (l.storeId) await this.access.require(user.id, l.storeId, 'LIVE');
+    const { count } = await this.prisma.liveSession.updateMany({ where: { id, status: LiveStatus.DRAFT }, data: { status: LiveStatus.CREATED } });
+    if (!count) throw new ConflictException('Ese LIVE ya se abrió');
+    return { id, mode: l.mode, status: LiveStatus.CREATED };
+  }
+
+  async cancelScheduled(hostId: string, id: string) {
+    const { count } = await this.prisma.liveSession.updateMany({ where: { id, hostId, status: LiveStatus.DRAFT }, data: { status: LiveStatus.CANCELLED } });
+    if (!count) throw new NotFoundException('Ese LIVE programado ya no está');
+    return { id, status: LiveStatus.CANCELLED };
+  }
+
+  /** Avisa a quienes pueden verlo. En el recordatorio, también a quien transmite. */
+  private async notifySchedule(kind: 'LIVE_SCHEDULED' | 'LIVE_REMINDER', l: { id: string; hostId: string; title: string; visibility: Visibility; scheduledAt: Date | null }) {
+    const to = await this.followersToTell(l.hostId, l.visibility);
+    if (kind === 'LIVE_REMINDER') to.push(l.hostId);
+    if (!to.length) return;
+    const { username: host } = await this.prisma.user.findUniqueOrThrow({ where: { id: l.hostId }, select: { username: true } });
+    const at = l.scheduledAt?.toISOString() ?? '';
+    await this.prisma.notification.createMany({
+      data: to.map((userId) => ({ userId, type: NotificationType.SYSTEM, payload: { kind, liveId: l.id, host, title: l.title, at, ...(userId === l.hostId && { mine: true }) } })),
+    });
+  }
+
+  // ponytail: los primeros 1000 de una vez. Pasar a la outbox cuando haya creadores con más.
+  private async followersToTell(hostId: string, visibility: Visibility) {
+    // LIVE privado: solo su público.
+    if (PRIVATE_LIVE.includes(visibility)) return this.audience(hostId, visibility, 1000);
+    return (await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 })).map((f) => f.followerId);
   }
 
   /**
@@ -381,13 +445,9 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     return { id, status: LiveStatus.LIVE };
   }
 
-  // ponytail: avisa a los primeros 1000 seguidores de una vez. Pasar a la outbox cuando haya creadores con más.
   private async notifyStart(hostId: string, l: { id: string; title: string; visibility: Visibility }) {
     const { id } = l;
-    // LIVE privado: se avisa solo a su público.
-    const to = PRIVATE_LIVE.includes(l.visibility)
-      ? await this.audience(hostId, l.visibility, 1000)
-      : (await this.prisma.follow.findMany({ where: { followedId: hostId }, select: { followerId: true }, take: 1000 })).map((f) => f.followerId);
+    const to = await this.followersToTell(hostId, l.visibility);
     if (to.length) {
       const { username: host } = await this.prisma.user.findUniqueOrThrow({ where: { id: hostId }, select: { username: true } });
       await this.prisma.notification.createMany({
@@ -450,21 +510,38 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
 
   // ---------- Lectura ----------
 
+  /** Qué LIVE le salen en listas a esta persona: los públicos y los privados que le tocan. */
+  private listedFor(viewerId: string | null): Prisma.LiveSessionWhereInput {
+    return {
+      OR: [
+        { visibility: Visibility.PUBLIC },
+        ...(viewerId
+          ? [
+              { visibility: { in: PRIVATE_LIVE }, hostId: viewerId },
+              { visibility: Visibility.CLOSE_FRIENDS, host: { closeFriends: { some: { friendId: viewerId } } } },
+              { visibility: Visibility.FRIENDS, host: { followers: { some: { followerId: viewerId } }, following: { some: { followedId: viewerId } } } },
+            ]
+          : []),
+      ],
+      host: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }) },
+    };
+  }
+
+  async scheduled(viewerId: string | null) {
+    const rows = await this.prisma.liveSession.findMany({
+      where: { status: LiveStatus.DRAFT, scheduledAt: { gt: new Date(Date.now() - 2 * 3_600_000) }, ...this.listedFor(viewerId) },
+      orderBy: { scheduledAt: 'asc' },
+      take: 50,
+      select: { id: true, title: true, mode: true, scheduledAt: true, thumbnailUrl: true, host: { select: USER_CARD }, store: { select: { id: true, name: true, slug: true } } },
+    });
+    return rows.map((l) => ({ ...l, mine: l.host.id === viewerId }));
+  }
+
   async list(viewerId: string | null, mode?: LiveMode) {
     const lives = await this.prisma.liveSession.findMany({
       where: {
         status: LiveStatus.LIVE, ...(mode && { mode }),
-        OR: [
-          { visibility: Visibility.PUBLIC },
-          ...(viewerId
-            ? [
-                { visibility: { in: PRIVATE_LIVE }, hostId: viewerId },
-                { visibility: Visibility.CLOSE_FRIENDS, host: { closeFriends: { some: { friendId: viewerId } } } },
-                { visibility: Visibility.FRIENDS, host: { followers: { some: { followerId: viewerId } }, following: { some: { followedId: viewerId } } } },
-              ]
-            : []),
-        ],
-        host: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blocking: { none: { blockedId: viewerId, kind: BlockKind.BLOCK } } }) },
+        ...this.listedFor(viewerId),
       },
       orderBy: { startedAt: 'desc' },
       take: 50,

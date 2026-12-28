@@ -364,6 +364,7 @@ model LiveSession {
   playbackUrl       String?
 
   scheduledAt   DateTime?
+  remindedAt    DateTime? // ya salió el recordatorio del LIVE programado
   startedAt     DateTime?
   endedAt       DateTime?
   failureReason String?

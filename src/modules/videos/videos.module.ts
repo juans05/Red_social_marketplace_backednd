@@ -15,7 +15,7 @@ import { AiModerationService } from './ai-moderation.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { VideosService } from './videos.service';
 import { FeedService, FeedTab } from './feed.service';
-import { MarksController, MarksService } from './marks';
+import { MarksController, MarksService, SavedController } from './marks';
 import { CreateVideoDto } from './dto/create-video.dto';
 
 class FeedQuery {
@@ -231,7 +231,7 @@ class AdminCategoriesController {
 
 @Module({
   imports: [MediaModule],
-  controllers: [MarksController, VideosController, VideoPageController, FeedController, AdminCategoriesController],
+  controllers: [SavedController, MarksController, VideosController, VideoPageController, FeedController, AdminCategoriesController],
   providers: [MarksService, VideosService, FeedService, AiModerationService],
   exports: [FeedService],
 })
