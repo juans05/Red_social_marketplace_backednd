@@ -1,6 +1,6 @@
 import { VideoStatus } from '@prisma/client';
 import { Cap } from '../common/cap';
-import { anonymousMail } from './mail/mail.service';
+import { anonymousMail, complaintInboxMail, ipKey } from './mail/mail.service';
 import { holdLimitReached } from './commerce/hold-limit';
 import { PayoutsService } from './payouts/payouts.service';
 import { AiModerationService } from './videos/ai-moderation.service';
@@ -17,6 +17,17 @@ describe('correos sin sesión', () => {
   it('una sola IP no deja sin correos a las demás', () => {
     const one = Array.from({ length: 100 }, () => anonymousMail('1.1.1.1')).filter(Boolean);
     expect([one.length, anonymousMail('2.2.2.2')]).toEqual([10, true]);
+  });
+
+  it('las direcciones de un mismo /64 cuentan como una', () => {
+    expect(ipKey('2001:db8:1:2::1')).toBe(ipKey('2001:db8:1:2:ffff:ffff:ffff:ffff'));
+    expect(ipKey('2001:db8::1')).not.toBe(ipKey('2001:db8:0:1::1'));
+    expect(ipKey('::ffff:1.2.3.4')).toBe('::ffff:1.2.3.4');
+  });
+
+  it('los avisos de reclamos tienen un máximo total', () => {
+    const sent = Array.from({ length: 100 }, (_, i) => complaintInboxMail(`10.0.0.${i}`)).filter(Boolean);
+    expect(sent.length).toBe(40);
   });
 });
 

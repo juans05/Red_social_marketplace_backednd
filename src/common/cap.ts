@@ -6,6 +6,11 @@ export class Cap {
   private readonly hits = new Map<string, { n: number; until: number }>();
   constructor(private readonly max: number, private readonly ms: number) {}
 
+  full(key: string, now = Date.now()) {
+    const h = this.hits.get(key);
+    return !!h && h.until > now && h.n >= this.max;
+  }
+
   /** Cuenta un uso; false si ya se llegó al tope. */
   take(key: string, now = Date.now()) {
     let h = this.hits.get(key);

@@ -107,7 +107,7 @@ export class ComplaintsService {
     const today = await this.prisma.complaint.count({ where: { email: c.email, createdAt: { gte: new Date(Date.now() - 86_400_000) } } });
     await Promise.allSettled([
       today > 3 || !anonymousMail(ip) ? Promise.reject(new Error('tope diario de constancias al mismo correo')) : this.mail.send(c.email, `Constancia de tu ${c.kind.toLowerCase()} N.º ${n} · Ventigo`, pre(receipt), receipt),
-      inbox && complaintInboxMail.take(ip) ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error(inbox ? 'tope diario de avisos de reclamos' : 'RECLAMOS_EMAIL no configurado')),
+      inbox && complaintInboxMail(ip) ? this.mail.send(inbox, `[Libro de Reclamaciones] ${c.kind} N.º ${n}`, pre(summary), summary) : Promise.reject(new Error(inbox ? 'tope diario de avisos de reclamos' : 'RECLAMOS_EMAIL no configurado')),
     ]).then((r) => r.forEach((x) => x.status === 'rejected' && this.log.error(`Hoja ${n}: correo no enviado: ${x.reason?.message}`)));
     return { n, email: c.email, summary };
   }

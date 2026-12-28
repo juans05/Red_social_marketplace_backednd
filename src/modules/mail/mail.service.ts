@@ -7,11 +7,26 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 // Correos que cualquiera puede provocar sin sesión (registro, lista de espera, reclamos): topes por día para que
 // no agoten la cuota de Resend y siempre queden envíos para recuperar contraseñas. El tope es por IP, para que una
 // sola persona no deje sin correos al resto (10: hay operadoras con muchos celulares tras la misma IP); el total es el respaldo.
-const perIp = new Cap(10, 86_400_000);
-const total = new Cap(80, 86_400_000);
-export const anonymousMail = (ip: string) => perIp.take(ip) && total.take('all');
-// Aviso de reclamo a nuestra bandeja: sin tope total, para que nadie pueda silenciar los reclamos de otros.
-export const complaintInboxMail = new Cap(10, 86_400_000);
+// En IPv6 una sola conexión tiene un bloque /64 entero de direcciones: cuentan como una.
+export const ipKey = (ip: string) => {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [];
+  if (tail !== undefined) {
+    const t = tail ? tail.split(':') : [];
+    h.push(...Array<string>(8 - h.length - t.length).fill('0'), ...t);
+  }
+  return h.slice(0, 4).join(':');
+};
+function daily(perIp: number, total: number) {
+  const one = new Cap(perIp, 86_400_000);
+  const all = new Cap(total, 86_400_000);
+  // Con el total lleno no se guardan más IPs: así la memoria no crece sin límite.
+  return (ip: string) => !all.full('all') && one.take(ipKey(ip)) && all.take('all');
+}
+export const anonymousMail = daily(10, 80);
+// Aviso de reclamo a nuestra bandeja (el reclamo se guarda igual aunque no salga el aviso).
+export const complaintInboxMail = daily(10, 40);
 
 // Envío por la API HTTP de Resend (https://resend.com/docs/api-reference/emails/send-email).
 @Injectable()
