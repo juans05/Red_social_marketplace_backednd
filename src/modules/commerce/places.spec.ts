@@ -1,3 +1,7 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { AddressDto } from './dto';
 import { nearest, places, shippingAddress } from './places';
 
 const ag = (id: number, ubigeo: string, lat: number, lon: number) => ({ id, name: `A${id}`, address: 'x', ubigeo, lat, lon });
@@ -24,4 +28,9 @@ describe('ubigeo y Shalom', () => {
     await expect(shippingAddress('DELIVERY', { ...a, ubigeo: '999999' })).rejects.toThrow('distrito');
     expect(await shippingAddress('DELIVERY', a)).toEqual(a);
   });
+});
+
+it('con ubigeo nulo, distrito y ciudad se siguen validando', async () => {
+  const dto = plainToInstance(AddressDto, { name: 'Ana', phone: '987654321', line: 'Jr. Lima 123', ubigeo: null, district: { x: 1 } });
+  expect((await validate(dto)).map((e) => e.property).sort()).toEqual(['city', 'district']);
 });
