@@ -7,7 +7,7 @@ import { AuthUser } from '../auth/strategies/jwt.strategy';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { textFlags } from '../../common/content-filter';
 import { AiModerationService, mutedUrl } from './ai-moderation.service';
-import { presentVideo, VIDEO_PRODUCTS, visibleTo } from './feed.service';
+import { featuredComment, presentVideo, VIDEO_PRODUCTS, visibleTo } from './feed.service';
 
 const VIDEO_SELECT = {
   id: true, caption: true, tags: true, playbackUrl: true, thumbnailUrl: true, durationSeconds: true,
@@ -156,7 +156,7 @@ export class VideosService {
   // ponytail: FOLLOWERS/PRIVATE se controlan aquí, pero la URL de Cloudinary es pública (aunque no adivinable).
   // Pasar a entrega autenticada (type=authenticated + URL firmada) antes de prometer privacidad real.
   async findOne(viewerId: string | null, id: string) {
-    const v = await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: VIDEO_SELECT });
+    const v = await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { ...VIDEO_SELECT, comments: featuredComment(viewerId) } });
     if (!v) throw new NotFoundException('Video no disponible');
     return presentVideo(v, viewerId);
   }

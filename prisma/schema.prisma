@@ -94,6 +94,7 @@ model User {
   reports            Report[]             @relation("Reporter")
   auditLogs          AuditLog[]
   videoLikes         VideoLike[]
+  commentLikes VideoCommentLike[]
   videoViews         VideoView[]
   videoComments      VideoComment[]
   holds              Hold[]
@@ -296,6 +297,18 @@ model VideoLike {
   @@id([userId, videoId])
   @@index([videoId])
   @@map("video_likes")
+}
+
+model VideoCommentLike {
+  userId    String
+  commentId String
+  createdAt DateTime     @default(now())
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   VideoComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@id([userId, commentId])
+  @@index([commentId])
+  @@map("video_comment_likes")
 }
 
 // «No me gusta» y «Guardar» de videos y productos, y el «Me gusta» de productos (el de videos es VideoLike).
@@ -1415,6 +1428,9 @@ model VideoComment {
   body      String    @db.VarChar(500)
   parentId  String? // respuesta: el comentario principal del hilo (un solo nivel)
   replyTo   String? // @usuario a quien se responde
+  topic     String? // de qué trata la opinión: PRODUCT, SERVICE o SHIPPING (solo comentarios principales)
+  likeCount Int       @default(0)
+  likes     VideoCommentLike[]
   createdAt DateTime  @default(now())
   deletedAt DateTime?
   parent    VideoComment?  @relation("Replies", fields: [parentId], references: [id], onDelete: Cascade)

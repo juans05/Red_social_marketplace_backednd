@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { BlockKind, NotificationType, Prisma, ProductStatus, StoreStatus, UserStatus, VideoStatus, Visibility } from '@prisma/client';
+import { BlockKind, NotificationType, OrderStatus, Prisma, ProductStatus, StoreStatus, UserStatus, VideoStatus, Visibility } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { BLOCKED_COMMENT_MESSAGE, blockedComment } from '../../common/content-filter';
 import { countPromoView } from '../ads/promo';
@@ -31,10 +31,24 @@ export const VIDEO_PRODUCTS = {
   },
 } satisfies Prisma.Video$productsArgs;
 
+/** Quien comenta se puede ver: no sancionado y sin bloqueo en ningún sentido. */
+const commentAuthor = (viewerId?: string | null): Prisma.UserWhereInput => ({
+  status: { notIn: HIDDEN_OWNER },
+  ...(viewerId && { blockedBy: { none: { blockerId: viewerId } }, blocking: { none: { blockedId: viewerId } } }),
+});
+
+/** La opinión más apoyada (con al menos un me gusta) para mostrar bajo el video. */
+export const featuredComment = (viewerId?: string | null) => ({
+  where: { parentId: null, deletedAt: null, likeCount: { gt: 0 }, user: commentAuthor(viewerId) },
+  orderBy: [{ likeCount: 'desc' as const }, { createdAt: 'desc' as const }],
+  take: 1,
+  select: { id: true, body: true, user: { select: { username: true } } },
+});
+
 /** Lo que recibe la app: contadores ocultos respetados y productos como lista simple. */
-export function presentVideo<T extends Parameters<typeof hideCounts>[0] & { products?: { product: unknown }[] }>(v: T, viewerId?: string | null) {
-  const { products, ...rest } = hideCounts(v, viewerId);
-  return { ...rest, products: (products ?? []).map((p) => p.product) };
+export function presentVideo<T extends Parameters<typeof hideCounts>[0] & { products?: { product: unknown }[]; comments?: unknown[]; commentsOff?: boolean }>(v: T, viewerId?: string | null) {
+  const { products, comments, ...rest } = hideCounts(v, viewerId);
+  return { ...rest, products: (products ?? []).map((p) => p.product), featured: (!v.commentsOff && comments?.[0]) || null };
 }
 
 /** El autor puede ocultar sus contadores: a los demás les llegan en null. */
@@ -86,7 +100,19 @@ const recommendable = (viewerId?: string | null): Prisma.VideoWhereInput => ({
   ...(viewerId && { owner: { blockedBy: { none: { blockerId: viewerId } } } }),
 });
 
-const COMMENT_SELECT = { id: true, parentId: true, replyTo: true, body: true, createdAt: true, user: { select: { id: true, username: true, displayName: true, avatarUrl: true } } } as const;
+const commentSelect = (viewerId?: string | null) => ({
+  id: true, parentId: true, replyTo: true, body: true, topic: true, likeCount: true, createdAt: true,
+  likes: { where: { userId: viewerId ?? '' }, select: { userId: true } },
+  user: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
+} satisfies Prisma.VideoCommentSelect);
+
+// «COMPRÓ»: tiene un pedido pagado de algún producto del video. Reembolsado o sin pagar no cuenta.
+const BOUGHT = [OrderStatus.PAID, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.FULFILLED];
+const boughtFrom = (videoId: string): Prisma.OrderWhereInput => ({ status: { in: BOUGHT }, items: { some: { product: { videos: { some: { videoId } } } } } });
+
+export type CommentSort = 'recent' | 'top';
+type CommentRow = { user: { id: string }; likes: unknown[] };
+type Tagged<C> = Omit<C, 'likes' | 'replies'> & { likedByMe: boolean; seller: boolean; bought: boolean };
 
 @Injectable()
 export class FeedService {
@@ -98,7 +124,7 @@ export class FeedService {
       orderBy: [...orderBy, { id: 'desc' }],
       take: PAGE_SIZE + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
+      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, comments: featuredComment(viewerId), ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
     });
     const items = rows.slice(0, PAGE_SIZE).map((row) => this.present(row, viewerId));
     return { items, nextCursor: rows.length > PAGE_SIZE ? items.at(-1)!.id : null };
@@ -168,7 +194,7 @@ export class FeedService {
     // Se vuelve a filtrar: entre página y página pudieron borrarlo o bloquear.
     const rows = await this.prisma.video.findMany({
       where: { AND: [...where.AND, { id: { in: ids } }] },
-      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
+      select: { ...CARD_SELECT, products: VIDEO_PRODUCTS, comments: featuredComment(viewerId), ...(viewerId && { likes: { where: { userId: viewerId }, select: { userId: true } } }) },
     });
     const byId = new Map(rows.map((r) => [r.id, r]));
     const items = ids.flatMap((id) => (byId.has(id) ? [this.present(byId.get(id)!, viewerId)] : []));
@@ -287,17 +313,15 @@ export class FeedService {
   }
 
   // Comentarios: los ve quien puede ver el video. El autor del video puede borrar cualquiera; cada quien, los suyos.
-  async comments(viewerId: string | null, id: string, cursor?: string, focus?: string) {
+  // sort=top: más apoyados primero. buyers: solo quienes compraron algo del video.
+  async comments(viewerId: string | null, id: string, cursor?: string, focus?: string, sort: CommentSort = 'recent', buyers = false) {
     if (!(await this.prisma.video.findFirst({ where: { id, ...visibleTo(viewerId) }, select: { id: true } }))) throw new NotFoundException('Video no disponible');
-    const where = {
-      deletedAt: null,
-      user: { status: { notIn: HIDDEN_OWNER }, ...(viewerId && { blockedBy: { none: { blockerId: viewerId } }, blocking: { none: { blockedId: viewerId } } }) },
-    };
+    const where = { deletedAt: null, user: commentAuthor(viewerId) };
+    const select = { ...commentSelect(viewerId), replies: { where, orderBy: { createdAt: 'asc' as const }, take: 50, select: commentSelect(viewerId) } };
     // ponytail: hasta 50 respuestas por hilo; paginarlas si algún hilo las supera.
-    const select = { ...COMMENT_SELECT, replies: { where, orderBy: { createdAt: 'asc' as const }, take: 50, select: COMMENT_SELECT } };
     const rows = await this.prisma.videoComment.findMany({
-      where: { videoId: id, parentId: null, ...where },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      where: { videoId: id, parentId: null, ...where, ...(buyers && { user: { ...where.user, orders: { some: boughtFrom(id) } } }) },
+      orderBy: [...(sort === 'top' ? [{ likeCount: 'desc' as const }] : []), { createdAt: 'desc' }, { id: 'desc' }],
       take: PAGE_SIZE * 2 + 1,
       ...(cursor && { cursor: { id: cursor }, skip: 1 }),
       select,
@@ -307,10 +331,43 @@ export class FeedService {
     // Desde un aviso: el hilo de ese comentario va primero, aunque sea antiguo.
     const hit = focus && !cursor ? await this.prisma.videoComment.findFirst({ where: { id: focus, videoId: id, ...where }, select: { id: true, parentId: true } }) : null;
     const thread = hit && (await this.prisma.videoComment.findFirst({ where: { id: hit.parentId ?? hit.id, videoId: id, ...where }, select }));
-    return { items: thread ? [thread, ...items.filter((c) => c.id !== thread.id)] : items, nextCursor };
+    return { items: await this.tagged(id, thread ? [thread, ...items.filter((c) => c.id !== thread.id)] : items), nextCursor };
   }
 
-  async comment(userId: string, id: string, body: string, replyToId?: string) {
+  /** Marca cada comentario: bought («COMPRÓ»), seller («VENDEDORA») y likedByMe. */
+  private async tagged<C extends CommentRow>(videoId: string, rows: (C & { replies?: C[] })[]): Promise<(Tagged<C> & { replies: Tagged<C>[] })[]> {
+    const ids = [...new Set(rows.flatMap((c) => [c.user.id, ...(c.replies ?? []).map((r) => r.user.id)]))];
+    if (!ids.length) return [];
+    const [products, orders] = await Promise.all([
+      this.prisma.videoProduct.findMany({
+        where: { videoId },
+        select: { product: { select: { store: { select: { ownerId: true, members: { where: { acceptedAt: { not: null } }, select: { userId: true } } } } } } },
+      }),
+      this.prisma.order.findMany({ where: { buyerId: { in: ids }, ...boughtFrom(videoId) }, select: { buyerId: true }, distinct: ['buyerId'] }),
+    ]);
+    const sellers = new Set(products.flatMap(({ product: { store } }) => [store.ownerId, ...store.members.map((m) => m.userId)]));
+    const buyers = new Set(orders.map((o) => o.buyerId));
+    const mark = ({ likes, ...c }: C) => ({ ...c, likedByMe: !!likes?.length, seller: sellers.has(c.user.id), bought: buyers.has(c.user.id) });
+    return rows.map(({ replies, ...c }) => ({ ...mark(c as unknown as C), ...(replies && { replies: replies.map(mark) }) }) as unknown as Tagged<C> & { replies: Tagged<C>[] });
+  }
+
+  // Me gusta de un comentario, idempotente igual que el del video.
+  async likeComment(userId: string, commentId: string, on: boolean) {
+    const c = await this.prisma.videoComment.findFirst({ where: { id: commentId, deletedAt: null }, select: { videoId: true } });
+    if (!c) throw new NotFoundException('Ese comentario ya no está');
+    await this.assertVisible(userId, c.videoId);
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = on
+        ? await tx.videoCommentLike.createMany({ data: [{ userId, commentId }], skipDuplicates: true })
+        : await tx.videoCommentLike.deleteMany({ where: { userId, commentId } });
+      const v = count
+        ? await tx.videoComment.update({ where: { id: commentId }, data: { likeCount: { increment: on ? 1 : -1 } }, select: { likeCount: true } })
+        : await tx.videoComment.findUniqueOrThrow({ where: { id: commentId }, select: { likeCount: true } });
+      return { liked: on, likeCount: v.likeCount };
+    });
+  }
+
+  async comment(userId: string, id: string, body: string, replyToId?: string, topic?: string) {
     await this.assertVisible(userId, id);
     const video = await this.prisma.video.findUniqueOrThrow({ where: { id }, select: { ownerId: true, commentsOff: true } });
     if (video.commentsOff) throw new ForbiddenException('El autor desactivó los comentarios de este video');
@@ -325,8 +382,8 @@ export class FeedService {
     if (replyToId && !to) throw new NotFoundException('Ese comentario ya no está');
     const c = await this.prisma.$transaction(async (tx) => {
       const c = await tx.videoComment.create({
-        data: { videoId: id, userId, body: body.trim(), ...(to && { parentId: to.parentId ?? to.id, replyTo: to.user.username }) },
-        select: COMMENT_SELECT,
+        data: { videoId: id, userId, body: body.trim(), ...(to ? { parentId: to.parentId ?? to.id, replyTo: to.user.username } : { topic }) },
+        select: commentSelect(userId),
       });
       await tx.video.update({ where: { id }, data: { commentCount: { increment: 1 } } });
       return c;
@@ -335,7 +392,7 @@ export class FeedService {
       this.prisma.notification.create({ data: { userId: target, type: NotificationType.COMMENT, payload: { videoId: id, commentId: c.id, username: c.user.username, ...(reply && { reply }) } } });
     if (to && to.userId !== userId) await notify(to.userId, true);
     if (video.ownerId !== userId && video.ownerId !== to?.userId) await notify(video.ownerId, false);
-    return c;
+    return (await this.tagged(id, [c]))[0];
   }
 
   async removeComment(userId: string, commentId: string) {

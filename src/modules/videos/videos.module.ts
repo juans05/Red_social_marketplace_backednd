@@ -14,7 +14,7 @@ import { MediaModule } from '../media/media.module';
 import { AiModerationService } from './ai-moderation.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { VideosService } from './videos.service';
-import { FeedService, FeedTab } from './feed.service';
+import { CommentSort, FeedService, FeedTab } from './feed.service';
 import { MarksController, MarksService, SavedController } from './marks';
 import { CreateVideoDto } from './dto/create-video.dto';
 
@@ -35,10 +35,13 @@ class CursorQuery {
 
 class CommentsQuery extends CursorQuery {
   @IsOptional() @IsString() @MaxLength(40) focus?: string; // comentario al que lleva un aviso
+  @IsOptional() @IsIn(['recent', 'top']) sort?: CommentSort;
+  @IsOptional() @IsIn(['1']) buyers?: string;
 }
 class CommentDto {
   @IsString() @Length(1, 500) body: string;
   @IsOptional() @IsString() @MaxLength(40) replyToId?: string;
+  @IsOptional() @IsIn(['PRODUCT', 'SERVICE', 'SHIPPING']) topic?: string;
 }
 class CategoryDto {
   @Matches(/^[a-z0-9-]{2,40}$/) slug: string;
@@ -102,14 +105,28 @@ class VideosController {
   @Get(':id/comments')
   @OptionalAuth()
   comments(@CurrentUser('id') viewerId: string | undefined, @Param('id') id: string, @Query() q: CommentsQuery) {
-    return this.feed.comments(viewerId ?? null, id, q.cursor, q.focus);
+    return this.feed.comments(viewerId ?? null, id, q.cursor, q.focus, q.sort, q.buyers === '1');
   }
 
   @Post(':id/comments')
   @Auth()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   comment(@CurrentUser('id') userId: string, @Param('id') id: string, @Body() dto: CommentDto) {
-    return this.feed.comment(userId, id, dto.body, dto.replyToId);
+    return this.feed.comment(userId, id, dto.body, dto.replyToId, dto.topic);
+  }
+
+  @Post('comments/:commentId/like')
+  @Auth()
+  @HttpCode(200)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  likeComment(@CurrentUser('id') userId: string, @Param('commentId') commentId: string) {
+    return this.feed.likeComment(userId, commentId, true);
+  }
+
+  @Delete('comments/:commentId/like')
+  @Auth()
+  unlikeComment(@CurrentUser('id') userId: string, @Param('commentId') commentId: string) {
+    return this.feed.likeComment(userId, commentId, false);
   }
 
   @Delete('comments/:commentId')
