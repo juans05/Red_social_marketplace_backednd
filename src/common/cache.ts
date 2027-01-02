@@ -4,15 +4,23 @@ import Redis from 'ioredis';
 type Store = Pick<Redis, 'get' | 'set' | 'del'>;
 
 export function makeCache(redis: Store | null) {
+  const loading = new Map<string, Promise<unknown>>();
   return {
     /** Lo guardado bajo [key] o, si no hay, lo que traiga [load], guardado [seconds] segundos. Solo para datos iguales para todos. */
     async get<T>(key: string, seconds: number, load: () => Promise<T>): Promise<T> {
       const hit = await redis?.get('c:' + key).catch(() => null);
       if (hit) return JSON.parse(hit) as T;
-      const value = await load();
-      // Sin await: guardar no debe demorar la respuesta.
-      void redis?.set('c:' + key, JSON.stringify(value), 'EX', seconds).catch(() => {});
-      return value;
+      // Al vencer, muchas peticiones llegan juntas: una sola va a la base y las demás esperan la suya.
+      let pending = loading.get(key) as Promise<T> | undefined;
+      if (!pending) {
+        pending = load().then((value) => {
+          // Sin await: guardar no debe demorar la respuesta.
+          void redis?.set('c:' + key, JSON.stringify(value), 'EX', seconds).catch(() => {});
+          return value;
+        }).finally(() => loading.delete(key));
+        loading.set(key, pending);
+      }
+      return pending;
     },
     async drop(key: string) {
       await redis?.del('c:' + key).catch(() => {});

@@ -114,10 +114,13 @@ export async function canWatchLive(prisma: PrismaService, viewerId: string | nul
   return !!(await prisma.closeFriend.findUnique({ where: { ownerId_friendId: { ownerId: l.hostId, friendId: viewerId } }, select: { ownerId: true } }));
 }
 
+export const AUDIENCE_EVERY_MS = 2000;
+
 @Injectable()
 export class LiveService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(LiveService.name);
   private timer?: NodeJS.Timeout;
+  private audienceTimers = new Map<string, NodeJS.Timeout>();
   private hostGone = new Map<string, number>(); // LIVE → desde cuándo su sala no tiene video
   private codes = new Map<string, { at: number; ids: string[] }>(); // LIVE → sus productos en orden («lo quiero 3»)
   private gate!: HoldGate;
@@ -141,6 +144,7 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     this.timer = setInterval(() => this.sweep().catch((e) => this.log.error(e)), 15_000);
   }
   onModuleDestroy() {
+    this.audienceTimers.forEach(clearTimeout);
     clearInterval(this.timer);
     this.gate?.close();
   }
@@ -1085,10 +1089,15 @@ export class LiveService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async updatePeak(id: string) {
-    const n = this.viewers(id);
-    await this.prisma.liveSession.updateMany({ where: { id, peakViewers: { lt: n } }, data: { peakViewers: n } });
-    this.emit(id, 'viewers', { viewers: n });
+  // Juntos: avisar a toda la sala por cada entrada son millones de mensajes cuando entran miles a la vez.
+  updatePeak(id: string) {
+    if (this.audienceTimers.has(id)) return;
+    this.audienceTimers.set(id, setTimeout(() => {
+      this.audienceTimers.delete(id);
+      const n = this.viewers(id);
+      this.emit(id, 'viewers', { viewers: n });
+      this.prisma.liveSession.updateMany({ where: { id, peakViewers: { lt: n } }, data: { peakViewers: n } }).catch((e) => this.log.warn(e));
+    }, AUDIENCE_EVERY_MS));
   }
 
   // Ajuste manual de minutos por el administrador mientras no exista la compra de paquetes (precios: backoffice).

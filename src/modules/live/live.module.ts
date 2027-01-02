@@ -306,7 +306,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     for (const room of socket.rooms) if (room !== socket.id) socket.leave(room);
     await socket.join(id);
     socket.data.rooms = [id];
-    await this.live.updatePeak(id).catch((e) => this.log.warn(e));
+    this.live.updatePeak(id);
     return { ok: true, hearts: this.hearts.get(id) ?? 0 };
   }
 
@@ -380,7 +380,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 
   handleDisconnect(socket: Socket) {
     // Al desconectarse ya salió de sus salas: se avisa el nuevo conteo a las que tenía.
-    for (const room of (socket.data.rooms as string[] | undefined) ?? []) void this.live.updatePeak(room);
+    for (const room of (socket.data.rooms as string[] | undefined) ?? []) this.live.updatePeak(room);
   }
 }
 

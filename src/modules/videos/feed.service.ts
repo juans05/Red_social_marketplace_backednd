@@ -39,16 +39,30 @@ const commentAuthor = (viewerId?: string | null): Prisma.UserWhereInput => ({
 
 /** La opinión más apoyada (con al menos un me gusta) para mostrar bajo el video. */
 export const featuredComment = (viewerId?: string | null) => ({
-  where: { parentId: null, deletedAt: null, likeCount: { gt: 0 }, user: commentAuthor(viewerId) },
+  // Sin filtrar al autor en la consulta: Prisma recorría toda la tabla de usuarios. Se descarta en featured().
+  where: { parentId: null, deletedAt: null, likeCount: { gt: 0 } },
   orderBy: [{ likeCount: 'desc' as const }, { createdAt: 'desc' as const }],
-  take: 1,
-  select: { id: true, body: true, user: { select: { username: true } } },
+  take: 5,
+  select: {
+    id: true, body: true,
+    user: { select: { username: true, status: true,
+      blockedBy: { where: { blockerId: viewerId ?? '' }, select: { blockerId: true } },
+      blocking: { where: { blockedId: viewerId ?? '' }, select: { blockedId: true } } } },
+  },
 });
+
+type Featurable = { id: string; body: string; user: { username: string; status: UserStatus; blockedBy: unknown[]; blocking: unknown[] } };
+
+/** La primera cuyo autor se puede ver (la misma regla que commentAuthor). */
+function featured(comments: unknown[] = []) {
+  const c = (comments as Featurable[]).find((x) => !(HIDDEN_OWNER as UserStatus[]).includes(x.user.status) && !x.user.blockedBy.length && !x.user.blocking.length);
+  return c ? { id: c.id, body: c.body, user: { username: c.user.username } } : null;
+}
 
 /** Lo que recibe la app: contadores ocultos respetados y productos como lista simple. */
 export function presentVideo<T extends Parameters<typeof hideCounts>[0] & { products?: { product: unknown }[]; comments?: unknown[]; commentsOff?: boolean }>(v: T, viewerId?: string | null) {
   const { products, comments, ...rest } = hideCounts(v, viewerId);
-  return { ...rest, products: (products ?? []).map((p) => p.product), featured: (!v.commentsOff && comments?.[0]) || null };
+  return { ...rest, products: (products ?? []).map((p) => p.product), featured: v.commentsOff ? null : featured(comments) };
 }
 
 /** El autor puede ocultar sus contadores: a los demás les llegan en null. */
@@ -180,14 +194,17 @@ export class FeedService {
   private async forYou(viewerId: string | null, cursor?: string) {
     const [, at, stamp] = cursor?.match(/^(\d{1,4})\.(\d{13})$/) ?? [];
     const offset = Number(at ?? 0);
-    // Sin sesión el orden es igual para todos y se reutiliza un minuto; con sesión se recalcula al entrar, así una marca se nota ya.
-    const now = Number(stamp ?? (viewerId ? Date.now() : Math.floor(Date.now() / 60_000) * 60_000));
+    // El orden se reutiliza un minuto por persona: un me gusta o un video nuevo tardan hasta eso en influir.
+    const now = Number(stamp ?? Math.floor(Date.now() / 60_000) * 60_000);
     const where = { AND: [visibleTo(viewerId), recommendable(viewerId)] };
     const order = await cache().get(`foryou:${viewerId ?? 'anon'}:${now}`, 600, async () => {
-      const videos = await this.prisma.video.findMany({
-        where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 300,
+      // Los candidatos son públicos: la misma lista sirve a todos (los bloqueos se filtran abajo).
+      const shared = await cache().get('foryou:candidates', 60, () => this.prisma.video.findMany({
+        where: { AND: [visibleTo(null), recommendable(null)] }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 300,
         select: { id: true, ownerId: true, categoryId: true, tags: true, createdAt: true, likeCount: true, commentCount: true, shareCount: true, viewCount: true },
-      });
+      }));
+      // De la caché las fechas vuelven como texto.
+      const videos = shared.map((v) => ({ ...v, createdAt: new Date(v.createdAt) }));
       return rank(videos, viewerId ? await this.taste(viewerId) : noTaste(), now);
     });
     const ids = order.slice(offset, offset + PAGE_SIZE);
@@ -227,9 +244,11 @@ export class FeedService {
 
   // Tendencias de los últimos 30 días, opcionalmente por categoría.
   explore(viewerId: string | null, categoryId?: string, cursor?: string) {
-    return this.page(viewerId, {
+    const load = () => this.page(viewerId, {
       AND: [visibleTo(viewerId), recommendable(viewerId), { createdAt: { gt: new Date(Date.now() - 30 * 86_400_000) } }, categoryId ? { categoryId } : {}],
     }, [{ likeCount: 'desc' }, { viewCount: 'desc' }, { createdAt: 'desc' }], cursor);
+    // Sin sesión todos ven lo mismo.
+    return viewerId ? load() : cache().get(`explore:${categoryId ?? ''}:${cursor ?? ''}`, 60, load);
   }
 
   // ponytail: ILIKE recorre la tabla; añadir índice pg_trgm en caption/username cuando la búsqueda se sienta lenta.
