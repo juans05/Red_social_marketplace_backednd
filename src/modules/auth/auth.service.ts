@@ -7,6 +7,7 @@ import { CodePurpose, Prisma, User, UserRole, UserStatus } from '@prisma/client'
 import { PrismaService } from '../../prisma/prisma.service';
 import { anonymousMail, MailService } from '../mail/mail.service';
 import { CodesService } from './codes.service';
+import { passwordChanged } from './session-cutoff';
 import { base32, newTotpSecret, seal, unseal, verifyTotp } from './totp';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -147,9 +148,10 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(dto.password, 12);
     // Recibir el código prueba control del correo, así que también lo da por verificado.
     // Si el correo no estaba confirmado, quien creó la cuenta pudo no ser su dueño: se quita su MFA.
-    await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, emailVerifiedAt: user.emailVerifiedAt ?? new Date(), ...(!user.emailVerifiedAt && { mfaSecret: null, mfaEnabledAt: null }) } });
+    await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, passwordChangedAt: new Date(), emailVerifiedAt: user.emailVerifiedAt ?? new Date(), ...(!user.emailVerifiedAt && { mfaSecret: null, mfaEnabledAt: null }) } });
     await this.prisma.pushToken.deleteMany({ where: { userId: user.id } }); // el teléfono de quien tenía la contraseña deja de recibir avisos
     await this.revokeAllTokens(user.id); // cierra todas las sesiones abiertas con la contraseña anterior
+    passwordChanged.emit('changed', user.id); // y corta el chat y los LIVE que sigan conectados
     // Aviso al dueño: si no fue él, se entera.
     const text = 'Se cambió la contraseña de tu cuenta de Ventigo y se cerraron las sesiones abiertas. Si no fuiste tú, recupera tu contraseña ahora y escríbenos.';
     this.mail.send(user.email, 'Cambiaste tu contraseña de Ventigo', `<p>${text}</p>`, text)

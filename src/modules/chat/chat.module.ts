@@ -8,6 +8,7 @@ import { BlockKind, StoreStatus, UserStatus } from '@prisma/client';
 import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
+import { closeSocketsOnPasswordChange, staleToken } from '../auth/session-cutoff';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { PushModule } from '../push/push.module';
@@ -182,13 +183,15 @@ class ChatGateway implements OnGatewayInit, OnGatewayConnection {
 
   afterInit(server: Namespace) {
     this.chat.server = server;
+    closeSocketsOnPasswordChange(server, (s) => s.data.userId);
   }
 
   async handleConnection(socket: Socket) {
     try {
-      const { sub, exp } = await this.jwt.verifyAsync<{ sub: string; exp: number }>(String(socket.handshake.auth?.token ?? ''));
-      const ok = await this.prisma.user.count({ where: { id: sub, deletedAt: null, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } } });
-      if (!ok) throw new Error('inactive');
+      const { sub, exp, iat } = await this.jwt.verifyAsync<{ sub: string; exp: number; iat: number }>(String(socket.handshake.auth?.token ?? ''));
+      const user = await this.prisma.user.findFirst({ where: { id: sub, deletedAt: null, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } }, select: { passwordChangedAt: true } });
+      if (!user || staleToken(iat, user.passwordChangedAt)) throw new Error('inactive');
+      socket.data.userId = sub;
       await socket.join(`u:${sub}`);
       // Al vencer el token se corta: la app renueva la sesión y reconecta. Así una sesión cerrada o una
       // cuenta suspendida deja de recibir mensajes como mucho cuando vence su token de acceso (15 min).

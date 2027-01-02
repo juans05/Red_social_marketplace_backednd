@@ -9,6 +9,7 @@ import { UserRole, UserStatus } from '@prisma/client';
 import { Namespace, Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
+import { closeSocketsOnPasswordChange, staleToken } from '../auth/session-cutoff';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
@@ -282,6 +283,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 
   afterInit(server: Namespace) {
     this.live.server = server;
+    closeSocketsOnPasswordChange(server, (s) => s.data.user?.id);
   }
 
   private async user(socket: Socket) {
@@ -289,8 +291,9 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
     const token = socket.handshake.auth?.token as string | undefined;
     let user: { id: string } | null = null;
     try {
-      const payload = token ? await this.jwt.verifyAsync<{ sub: string }>(token) : null;
-      user = payload && (await this.prisma.user.findFirst({ where: { id: payload.sub, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } }, select: { id: true } }));
+      const payload = token ? await this.jwt.verifyAsync<{ sub: string; iat: number }>(token) : null;
+      const found = payload && (await this.prisma.user.findFirst({ where: { id: payload.sub, status: { notIn: [UserStatus.BANNED, UserStatus.SUSPENDED, UserStatus.DELETED] } }, select: { id: true, passwordChangedAt: true } }));
+      user = found && !staleToken(payload.iat, found.passwordChangedAt) ? { id: found.id } : null;
     } catch {
       user = null;
     }

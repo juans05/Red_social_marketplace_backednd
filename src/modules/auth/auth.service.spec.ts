@@ -126,6 +126,7 @@ describe('AuthService', () => {
     await auth.resetPassword({ email: 'ana@test.pe', code: '123456', password: 'Nueva1234' });
     expect(prisma.db.sessions.every((s) => s.revokedAt)).toBe(true);
     expect(prisma.db.users[0].mfaEnabledAt).toBeNull();
+    expect(prisma.db.users[0].passwordChangedAt).toBeInstanceOf(Date);
     expect(mail.send).toHaveBeenCalledWith('ana@test.pe', expect.stringContaining('contraseña'), expect.any(String), expect.any(String));
     expect(prisma.pushToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     await expect(login()).rejects.toThrow('Invalid credentials');

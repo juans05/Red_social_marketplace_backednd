@@ -38,6 +38,7 @@ model User {
   email           String     @unique
   phone           String?    @unique
   passwordHash    String
+  passwordChangedAt DateTime? // los pases emitidos antes dejan de servir
   roles           UserRole[] @default([VIEWER])
   status          UserStatus @default(PENDING_VERIFICATION)
   emailVerifiedAt DateTime?
