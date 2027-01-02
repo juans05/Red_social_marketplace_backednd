@@ -9,7 +9,7 @@ import { UserRole, UserStatus } from '@prisma/client';
 import { Namespace, Socket } from 'socket.io';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
-import { closeSocketsOnPasswordChange, staleToken } from '../auth/session-cutoff';
+import { closeSocketsOnSignOut, staleToken } from '../auth/session-cutoff';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { OptionalAuth } from '../auth/guards/optional-jwt.guard';
@@ -283,7 +283,7 @@ class LiveGateway implements OnGatewayInit, OnGatewayDisconnect {
 
   afterInit(server: Namespace) {
     this.live.server = server;
-    closeSocketsOnPasswordChange(server, (s) => s.data.user?.id);
+    closeSocketsOnSignOut(server, (s) => s.data.user?.id);
   }
 
   private async user(socket: Socket) {

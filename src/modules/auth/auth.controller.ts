@@ -57,6 +57,15 @@ export class AuthController {
     return { message: 'Logged out successfully' };
   }
 
+  @Post('logout-all')
+  @Auth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cerrar sesión en todos los dispositivos, incluido este' })
+  async logoutAll(@CurrentUser('id') userId: string) {
+    await this.authService.logoutAll(userId);
+    return { message: 'Se cerró la sesión en todos los dispositivos' };
+  }
+
   @Get('me')
   @Auth()
   @ApiOperation({ summary: 'Usuario actual' })

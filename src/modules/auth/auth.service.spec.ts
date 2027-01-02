@@ -133,6 +133,15 @@ describe('AuthService', () => {
     await expect(login({ password: 'Nueva1234' })).resolves.toHaveProperty('accessToken');
   });
 
+  it('signs out of every device: sessions, old passes and push notifications', async () => {
+    await login();
+    await login();
+    await auth.logoutAll('u1');
+    expect(prisma.db.sessions.every((s) => s.revokedAt)).toBe(true);
+    expect(prisma.db.users[0].passwordChangedAt).toBeInstanceOf(Date);
+    expect(prisma.pushToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
+  });
+
   it('answers forgot-password identically for unknown emails and sends nothing', async () => {
     const known = await auth.forgotPassword('ana@test.pe');
     const unknown = await auth.forgotPassword('nadie@test.pe');

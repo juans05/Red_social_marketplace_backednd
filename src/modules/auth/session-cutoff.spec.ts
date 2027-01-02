@@ -1,5 +1,5 @@
 import { ConfigService } from '@nestjs/config';
-import { closeSocketsOnPasswordChange, passwordChanged } from './session-cutoff';
+import { closeSocketsOnSignOut, signedOut } from './session-cutoff';
 import { JwtStrategy } from './strategies/jwt.strategy';
 
 const CHANGED = new Date('2027-01-01T21:00:00.500Z');
@@ -27,13 +27,14 @@ describe('pases de antes del cambio de contraseña', () => {
 
 describe('conexiones abiertas al cambiar la contraseña', () => {
   it('closes only the sockets of that account', () => {
-    const socket = (userId: string) => ({ data: { userId }, disconnect: jest.fn() });
+    const socket = (userId: string) => ({ data: { userId }, emit: jest.fn(), disconnect: jest.fn() });
     const mine = socket('u1');
     const other = socket('u2');
-    closeSocketsOnPasswordChange({ sockets: new Map([['a', mine], ['b', other]]) } as never, (s) => s.data.userId);
-    passwordChanged.emit('changed', 'u1');
+    closeSocketsOnSignOut({ sockets: new Map([['a', mine], ['b', other]]) } as never, (s) => s.data.userId);
+    signedOut.emit('changed', 'u1');
+    expect(mine.emit).toHaveBeenCalledWith('unauthorized'); // la app lo usa para salir al momento
     expect(mine.disconnect).toHaveBeenCalledWith(true);
     expect(other.disconnect).not.toHaveBeenCalled();
-    passwordChanged.removeAllListeners();
+    signedOut.removeAllListeners();
   });
 });

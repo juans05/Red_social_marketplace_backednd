@@ -8,7 +8,7 @@ import { BlockKind, StoreStatus, UserStatus } from '@prisma/client';
 import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthModule } from '../auth/auth.module';
-import { closeSocketsOnPasswordChange, staleToken } from '../auth/session-cutoff';
+import { closeSocketsOnSignOut, staleToken } from '../auth/session-cutoff';
 import { Auth } from '../auth/decorators/auth.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { PushModule } from '../push/push.module';
@@ -183,7 +183,7 @@ class ChatGateway implements OnGatewayInit, OnGatewayConnection {
 
   afterInit(server: Namespace) {
     this.chat.server = server;
-    closeSocketsOnPasswordChange(server, (s) => s.data.userId);
+    closeSocketsOnSignOut(server, (s) => s.data.userId);
   }
 
   async handleConnection(socket: Socket) {
