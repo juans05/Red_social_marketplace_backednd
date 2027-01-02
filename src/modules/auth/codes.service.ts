@@ -11,6 +11,9 @@ const MAX_ATTEMPTS_PER_HOUR = 20;
 // enviar mientras el último código siga sirviendo; como llega al correo del dueño, nadie lo bloquea.
 const COOLDOWN_MS = 60_000;
 const MAX_PER_HOUR = 10;
+// Recuperar contraseña: tras 3 pedidos seguidos (dentro de 2 horas) hay que esperar 2 horas desde el tercero.
+const RESET_MAX = 3;
+const RESET_WAIT_MS = 2 * 3_600_000;
 // ponytail: sha256 sin pepper; un volcado de la BD permitiría fuerza bruta offline de 10^6 códigos,
 // pero cada código vive 15 min. Usar HMAC con un secreto de servidor si se alarga la vida útil.
 const hashOf = (userId: string, purpose: CodePurpose, code: string) =>
@@ -28,6 +31,11 @@ export class CodesService {
       const now = Date.now();
       const last = await tx.verificationCode.findFirst({ where: { userId, purpose }, orderBy: { createdAt: 'desc' } });
       if (last && now - last.createdAt.getTime() < COOLDOWN_MS) return null;
+      if (purpose === CodePurpose.PASSWORD_RESET) {
+        const latest = await tx.verificationCode.findMany({ where: { userId, purpose }, orderBy: { createdAt: 'desc' }, take: RESET_MAX, select: { createdAt: true } });
+        const third = latest[RESET_MAX - 1];
+        if (third && now - latest[0].createdAt.getTime() < RESET_WAIT_MS && latest[0].createdAt.getTime() - third.createdAt.getTime() < RESET_WAIT_MS) return null;
+      }
       const stillGood = last && !last.usedAt && last.expiresAt.getTime() > now && last.attempts < MAX_ATTEMPTS;
       if (stillGood) {
         const recent = await tx.verificationCode.count({ where: { userId, purpose, createdAt: { gt: new Date(now - 3_600_000) } } });

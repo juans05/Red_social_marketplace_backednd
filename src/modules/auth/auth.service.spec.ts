@@ -27,6 +27,7 @@ function fakePrisma() {
     findUniqueOrThrow: async ({ where }: any) => rows.find((r) => matches(r, where)),
     findFirst: async ({ where }: any) => rows.filter((r) => matches(r, where)).at(-1) ?? null,
     count: async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
+    findMany: async ({ where, take }: any) => rows.filter((r) => matches(r, where)).reverse().slice(0, take),
     aggregate: async ({ where }: any) => ({ _sum: { attempts: rows.filter((r) => matches(r, where)).reduce((n, r) => n + r.attempts, 0) } }),
     create: async ({ data }: any) => {
       // Igual que el @unique de Postgres: un duplicado es P2002.
@@ -61,7 +62,7 @@ const PASS = 'Secreta123';
 describe('AuthService', () => {
   let prisma: ReturnType<typeof fakePrisma>;
   let codes: { issue: jest.Mock; consume: jest.Mock };
-  let mail: { sendCode: jest.Mock };
+  let mail: { sendCode: jest.Mock; send: jest.Mock };
   let auth: AuthService;
   const login = (extra = {}) => auth.login({ email: 'ana@test.pe', password: PASS, ...extra });
 
@@ -72,7 +73,7 @@ describe('AuthService', () => {
       status: UserStatus.ACTIVE, passwordHash: await bcrypt.hash(PASS, 4), mfaEnabledAt: null, emailVerifiedAt: null,
     });
     codes = { issue: jest.fn().mockResolvedValue('123456'), consume: jest.fn() };
-    mail = { sendCode: jest.fn().mockResolvedValue(undefined) };
+    mail = { sendCode: jest.fn().mockResolvedValue(undefined), send: jest.fn().mockResolvedValue(undefined) };
     auth = new AuthService(prisma as any, new JwtService(), config, codes as any, mail as any);
   });
 
@@ -118,12 +119,14 @@ describe('AuthService', () => {
     await login();
     codes.consume.mockResolvedValueOnce(false);
     await expect(auth.resetPassword({ email: 'ana@test.pe', code: '111111', password: 'Nueva1234' })).rejects.toThrow(BadRequestException);
+    expect(mail.send).not.toHaveBeenCalled();
     codes.consume.mockResolvedValueOnce(true);
     // Quien registró el correo ajeno pudo dejar su MFA puesto: la dueña, al recuperar la cuenta, lo quita.
     Object.assign(prisma.db.users[0], { mfaSecret: 'x', mfaEnabledAt: new Date() });
     await auth.resetPassword({ email: 'ana@test.pe', code: '123456', password: 'Nueva1234' });
     expect(prisma.db.sessions.every((s) => s.revokedAt)).toBe(true);
     expect(prisma.db.users[0].mfaEnabledAt).toBeNull();
+    expect(mail.send).toHaveBeenCalledWith('ana@test.pe', expect.stringContaining('contraseña'), expect.any(String), expect.any(String));
     expect(prisma.pushToken.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1' } });
     await expect(login()).rejects.toThrow('Invalid credentials');
     await expect(login({ password: 'Nueva1234' })).resolves.toHaveProperty('accessToken');
@@ -175,22 +178,22 @@ describe('CodesService', () => {
   it('re-issuing codes never lifts the 20 attempts per hour budget', async () => {
     const codes = new CodesService(fakePrisma() as any);
     for (let i = 0; i < 4; i++) {
-      const c = (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET)))!;
-      for (let j = 0; j < 5; j++) await codes.consume('u1', CodePurpose.PASSWORD_RESET, c === '000000' ? '000001' : '000000');
+      const c = (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY)))!;
+      for (let j = 0; j < 5; j++) await codes.consume('u1', CodePurpose.EMAIL_VERIFY, c === '000000' ? '000001' : '000000');
     }
-    const fresh = (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET)))!;
-    expect(await codes.consume('u1', CodePurpose.PASSWORD_RESET, fresh)).toBe(false);
+    const fresh = (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY)))!;
+    expect(await codes.consume('u1', CodePurpose.EMAIL_VERIFY, fresh)).toBe(false);
   });
 
   it('throttles e-mails without ever leaving the owner without a usable code', async () => {
     const codes = new CodesService(fakePrisma() as any);
-    expect(await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET))).toBeTruthy();
-    expect(await codes.issue('u1', CodePurpose.PASSWORD_RESET)).toBeNull(); // pausa de 60 s
+    expect(await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY))).toBeTruthy();
+    expect(await codes.issue('u1', CodePurpose.EMAIL_VERIFY)).toBeNull(); // pausa de 60 s
     let sent = 1;
-    for (let i = 0; i < 12; i++) if (await later(() => codes.issue('u1', CodePurpose.PASSWORD_RESET))) sent++;
+    for (let i = 0; i < 12; i++) if (await later(() => codes.issue('u1', CodePurpose.EMAIL_VERIFY))) sent++;
     expect(sent).toBe(10); // tope por hora mientras el último código siga sirviendo
     jest.setSystemTime(Date.now() + 16 * 60_000); // el último venció: el dueño puede pedir otro
-    expect(await codes.issue('u1', CodePurpose.PASSWORD_RESET)).toBeTruthy();
+    expect(await codes.issue('u1', CodePurpose.EMAIL_VERIFY)).toBeTruthy();
   });
 
   it('never accepts more than 5 attempts even when they arrive at once', async () => {

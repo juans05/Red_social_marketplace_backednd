@@ -150,6 +150,10 @@ export class AuthService {
     await this.prisma.user.update({ where: { id: user.id }, data: { passwordHash, emailVerifiedAt: user.emailVerifiedAt ?? new Date(), ...(!user.emailVerifiedAt && { mfaSecret: null, mfaEnabledAt: null }) } });
     await this.prisma.pushToken.deleteMany({ where: { userId: user.id } }); // el teléfono de quien tenía la contraseña deja de recibir avisos
     await this.revokeAllTokens(user.id); // cierra todas las sesiones abiertas con la contraseña anterior
+    // Aviso al dueño: si no fue él, se entera.
+    const text = 'Se cambió la contraseña de tu cuenta de Ventigo y se cerraron las sesiones abiertas. Si no fuiste tú, recupera tu contraseña ahora y escríbenos.';
+    this.mail.send(user.email, 'Cambiaste tu contraseña de Ventigo', `<p>${text}</p>`, text)
+      .catch((e) => this.log.error(`No se avisó el cambio de contraseña a ${user.id}: ${e.message}`));
     return { message: 'Contraseña actualizada. Inicia sesión de nuevo.' };
   }
 

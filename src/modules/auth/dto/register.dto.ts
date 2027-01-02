@@ -9,7 +9,7 @@ export const StrongPassword = () =>
     MinLength(8),
     MaxLength(50),
     Matches(/((?=.*\d)|(?=.*\W+))(?![.\n])(?=.*[A-Z])(?=.*[a-z]).*$/, {
-      message: 'Password must contain uppercase, lowercase, number or special character',
+      message: 'La contraseña necesita mayúscula, minúscula y un número o símbolo',
     }),
   );
 
